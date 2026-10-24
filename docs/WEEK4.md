@@ -21,9 +21,9 @@ trong tuần — theo mẫu các GHI_CHU trước, mục "Mục tiêu ban đầu
 
 | Hạng mục | Số đo | Nguồn | Trạng thái |
 |---|---|---|---|
-| IR baseline P@5 / R@5 / MRR | 1.000 / 0.963 / 1.000 | MLflow `Crypto_Agent_Retrieval_Eval_Day26` + `GHI_CHU_NGAY26.md` §4 | ✅ |
+| IR baseline P@5 / R@5 / MRR | 1.000 / 0.963 / 1.000 (2026-08-13). **Mốc mới 2026-10-24: 1.000 / 0.943 / 1.000** (n=10, |relevant| 1-7) | Run 08-13 **MẤT 2026-10-09** (MLflow chạy trên tmpfs), nguồn còn lại `GHI_CHU_NGAY26.md` §4. Mốc mới: MLflow `Crypto_Agent_Retrieval_Eval_Day26` run `a03c161e…` (rerank) / `0660a2a4…` | ⚠️ Đo vòng tròn: đáp án và bộ lọc cùng dùng `coins_mentioned`, mà tag này bỏ sót/gắn nhầm (nợ #16) |
 | Regression gate negative control | ⚠️ ledger ghi "7 câu" (N24-25), nhưng N26 chỉ chạy 6/6, ngưỡng đổi từ <0.14 → <0.20 | `GHI_CHU_NGAY26.md` §4 Bộ B vs `roadmap_v2.md` (`[x] Negative control 7 câu`) | ❌ **CHƯA ĐỐI CHIẾU — xem mục 3** |
-| Nợ #1 (truncation, N26) | gap = -0.066 (hit-rate tin dài CAO hơn tin ngắn) | `GHI_CHU_NGAY26.md` §4 Bộ C | ✅ ĐÓNG |
+| Nợ #1 (truncation, N26) | gap = -0.066 (hit-rate tin dài CAO hơn tin ngắn). Chạy lại 2026-10-24: gap -0.116 (rerank) nhưng +0.286 (không rerank) | `GHI_CHU_NGAY26.md` §4 Bộ C; run 2026-10-24 | ⚠️ Bằng chứng yếu: hit-rate chỉ < 1 ở combo có > 5 tin relevant (10-24: đúng 1 combo), nên gap phụ thuộc 2 tin bị loại khỏi top-5. Chưa đủ để đóng hay mở |
 | Nợ #4 (docstring `upsert()`, N27) | "đã có sẵn từ patch 2026-08-13" | `GHI_CHU_NGAY27.md` §1 — **chưa có grep/diff trích dẫn** | ⚠️ **CHƯA CÓ BẰNG CHỨNG CỨNG — xem mục 3** |
 | Unit test toàn project | **131/131 pass** (chạy lại hôm nay, không phải số cũ N27) | Output pytest phiên N28, `4.39s`, 11 warning (đều là deprecation của `binance`/`websockets`/`chromadb`, không phải lỗi) | ✅ |
 | Test end-to-end (real DB/Chroma) | Đã tạo `tests/integration/test_news_confirmation_e2e.py`, 5 test | — | ⚠️ ĐANG CHẠY, xem dưới |

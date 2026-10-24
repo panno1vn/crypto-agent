@@ -72,18 +72,17 @@ from datetime import datetime, timedelta
 import asyncpg
 import mlflow
 
+from rag.config import get_db_dsn
 from rag.retriever import search_telegram_news, warm_up  # VERIFY: warm_up tồn tại?
+from rag.vector_store import get_collection
 
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
 
-DSN = (
-    f"postgresql://{os.getenv('POSTGRES_USER', 'admin')}:"
-    f"{os.getenv('POSTGRES_PASSWORD', '***')}@"
-    f"{os.getenv('POSTGRES_HOST', 'localhost')}:5432/"
-    f"{os.getenv('POSTGRES_DB', 'crypto_agent')}"
-)
+# Experiment có từ 2026-07-11; MLflow không có nó = đang chạy trên store rỗng
+# (bug tmpfs 2026-10-09, scripts/manual/preflight_mlflow.py).
+MLFLOW_HISTORY_MARKER = "Crypto_Agent_Backtesting"
 
 EVAL_COINS = ["BTC", "ETH", "SOL", "BNB", "XRP"]  # khớp 5 coin đang track
 EVAL_WINDOWS_HOURS = [6, 24]
@@ -273,6 +272,9 @@ class SuiteAResult:
     latencies_ms: list[float] = field(default_factory=list)
     skipped_empty_ground_truth: int = 0
     zero_candidate_combos: int = 0  # có ground truth thật nhưng Chroma trả về 0 hits
+    # |tập relevant| mỗi combo. R@k = hits/|relevant| nên trần của R@5 là
+    # 5/|relevant|: không có số này thì không so được R@k giữa 2 lần chạy.
+    relevant_sizes: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -313,6 +315,7 @@ async def run_suite_a_and_c(
                 suite_a.skipped_empty_ground_truth += 1
                 continue
             relevant_ids = {doc_id for doc_id, _ in relevant}
+            suite_a.relevant_sizes.append(len(relevant_ids))
 
             for template in QUERY_TEMPLATES:
                 query = template.format(coin=coin, h=h)
@@ -431,7 +434,26 @@ def _safe_mean(values: list[float]) -> float:
 
 
 async def main() -> None:
-    pool = await asyncpg.create_pool(DSN, min_size=1, max_size=2)
+    tracking_uri = os.environ.get("MLFLOW_TRACKING_URI")
+    if not tracking_uri:
+        raise RuntimeError(
+            "Thiếu env MLFLOW_TRACKING_URI (vd http://localhost:5000) — không có "
+            "thì MLflow ghi âm thầm vào ./mlruns"
+        )
+    mlflow.set_tracking_uri(tracking_uri)
+    if mlflow.get_experiment_by_name(MLFLOW_HISTORY_MARKER) is None:
+        raise RuntimeError(
+            f"MLflow không có experiment {MLFLOW_HISTORY_MARKER} — store rỗng, "
+            "chạy scripts/manual/preflight_mlflow.py"
+        )
+
+    pool = await asyncpg.create_pool(get_db_dsn(), min_size=1, max_size=2)
+    # Ground truth tính theo "N giờ trước lúc chạy": ghi lại thời điểm và quy
+    # mô corpus, nếu không thì 2 lần chạy không biết đang so cái gì.
+    eval_as_of = datetime.utcnow().replace(microsecond=0).isoformat()
+    pg_total = await pool.fetchval("SELECT count(*) FROM telegram_messages")
+    chroma_total = get_collection(create=False).count()
+    print(f"eval_as_of(UTC)={eval_as_of}  postgres={pg_total}  chroma={chroma_total}")
 
     mlflow.set_experiment("Crypto_Agent_Retrieval_Eval_Day26")
 
@@ -453,6 +475,9 @@ async def main() -> None:
                 mlflow.log_param("rerank", rerank)
                 mlflow.log_param("top_k", TOP_K)
                 mlflow.log_param("eval_coins", ",".join(EVAL_COINS))
+                mlflow.log_param("eval_as_of_utc", eval_as_of)
+                mlflow.log_param("postgres_total", pg_total)
+                mlflow.log_param("chroma_total", chroma_total)
 
                 suite_a, suite_c = await run_suite_a_and_c(pool, rerank)
                 mlflow.log_metric("precision_at_k", _safe_mean(suite_a.precisions))
@@ -464,6 +489,9 @@ async def main() -> None:
                 )
                 mlflow.log_metric(
                     "n_zero_candidate_combos", suite_a.zero_candidate_combos
+                )
+                mlflow.log_metric(
+                    "relevant_size_mean", _safe_mean(suite_a.relevant_sizes)
                 )
 
                 suite_b = run_suite_b(rerank)
@@ -492,7 +520,8 @@ async def main() -> None:
                     f"P@{TOP_K}={_safe_mean(suite_a.precisions):.3f}  "
                     f"R@{TOP_K}={_safe_mean(suite_a.recalls):.3f}  "
                     f"MRR={_safe_mean(suite_a.rr):.3f}  "
-                    f"latency={_safe_mean(suite_a.latencies_ms):.0f}ms"
+                    f"latency={_safe_mean(suite_a.latencies_ms):.0f}ms  "
+                    f"|relevant| mỗi (coin,h)={suite_a.relevant_sizes}"
                 )
                 if suite_b.skipped:
                     print(
