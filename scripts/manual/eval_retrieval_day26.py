@@ -242,6 +242,10 @@ EMBEDDING_MODEL_NAME = "sentence-transformers/paraphrase-multilingual-mpnet-base
 MAX_SEQ_LENGTH = 128
 TRUNCATION_DEBT_GAP_THRESHOLD = 0.15  # chênh hit-rate > mức này → cần chunking
 ZERO_CANDIDATE_CONFOUND_RATIO = 0.30  # >30% combo 0-candidate → không tin Bộ C
+# Hit-rate Bộ C chỉ < 1 khi |relevant| > TOP_K (pool ≤ k thì lấy hết). Ít combo
+# như vậy thì gap do vài tin quyết định: 2026-10-24 có đúng 1 combo, gap đổi dấu
+# giữa rerank (-0.116) và không rerank (+0.286) mà script vẫn tự kết luận.
+SUITE_C_MIN_INFORMATIVE_COMBOS = 5
 
 _tokenizer = None  # lazy singleton, cùng pattern với rag/embedder.py
 
@@ -550,6 +554,8 @@ async def main() -> None:
                 confounded = zero_ratio > ZERO_CANDIDATE_CONFOUND_RATIO
                 mlflow.log_metric("zero_candidate_ratio", zero_ratio)
                 mlflow.log_metric("suite_c_confounded", int(confounded))
+                n_informative = sum(1 for n in suite_a.relevant_sizes if n > TOP_K)
+                mlflow.log_metric("suite_c_n_informative_combos", n_informative)
 
                 print(
                     f"Suite C — nợ #1 truncation debt: "
@@ -566,6 +572,13 @@ async def main() -> None:
                         f"diag_ground_truth_gap.py). KHÔNG kết luận chunking từ số "
                         f"gap phía trên — kết luận đang bị nhiễu bởi lag, không phải "
                         f"bằng chứng thật về truncation."
+                    )
+                elif n_informative < SUITE_C_MIN_INFORMATIVE_COMBOS:
+                    print(
+                        f"  → KHÔNG KẾT LUẬN: chỉ {n_informative} (coin, cửa sổ) có "
+                        f"|relevant| > top_k={TOP_K} (cần ≥ "
+                        f"{SUITE_C_MIN_INFORMATIVE_COMBOS}). Combo còn lại lấy hết "
+                        f"tin nên hit-rate = 1 bất kể truncation."
                     )
                 elif suite_c.gap == suite_c.gap:  # not NaN
                     if suite_c.gap > TRUNCATION_DEBT_GAP_THRESHOLD:
