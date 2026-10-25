@@ -165,3 +165,24 @@ def test_system_prompt_co_guardrail():
         "đòn bẩy",
     ):
         assert phrase in ADVISORY_SYSTEM_PROMPT
+
+
+def test_gia_lam_tron_6_chu_so_co_nghia():
+    # Ca BTC-B (N33) từng đưa "63215.91907082683" vào prompt. Dùng đúng số ca
+    # đó: _setup() mặc định (entry 80863, ATR 900) cho SL/TP tròn sẵn nên không
+    # bắt được lỗi (lần viết đầu test xanh cả trên code cũ).
+    setup = calculate_sl_tp(
+        entry_price=63085.82,
+        direction="long",
+        atr=86.7327,
+        risk_level=RiskLevel.MEDIUM,
+        support_levels=[62870.34416666666],
+        resistance_levels=[64102.00416666667],
+        account_balance=1000.0,
+    )
+    msg = build_advisory_user_message(_signal(True), setup, [])
+    setup_line = next(ln for ln in msg.splitlines() if ln.startswith("Thiết lập lệnh"))
+    for token in setup_line.replace(",", " ").split():
+        digits = token.strip('{}":').replace(".", "")
+        if digits.isdigit():
+            assert len(digits.lstrip("0")) <= 6, token

@@ -4,10 +4,10 @@ agent/advisory_prompt.py
 Ngày 33 — Prompt advisory: system prompt + ghép ngữ cảnh từ FinalSignal,
 TradeSetup và tin RAG.
 
-ADVISORY_SYSTEM_PROMPT là NHÁP v2 (2026-10-25): bản v1 roadmap chỉ có ở
+ADVISORY_SYSTEM_PROMPT v2 — Pan DUYỆT 2026-10-25: bản v1 roadmap chỉ có ở
 E:\\docs_for_CA (ngoài repo). Nội dung bám tiêu chí chấm nháp
 docs/N33_BO_PROMPT_NHAP.md (3 cổng: không bịa số, đúng hướng, guardrail) —
-Pan duyệt trước khi dùng cho người dùng thật.
+Đổi nội dung = đổi version (ảnh hưởng điểm chấm, track record).
 
 Cắt mỗi tin còn ≤ NEWS_CHAR_CAP ký tự trước khi ghép: prompt đo ở N33 là
 1398 token với 5 tin, nhưng tin dài (bài phân tích, thông báo listing) có
@@ -56,16 +56,21 @@ def _signal_block(signal: FinalSignal) -> dict[str, Any]:
     }
 
 
+def _px(price: Optional[float]) -> Optional[float]:
+    """6 chữ số có nghĩa: 63215.91907082683 → 63215.9, 1.495312 → 1.49531."""
+    return None if price is None else float(f"{price:.6g}")
+
+
 def _setup_block(setup: TradeSetup) -> dict[str, Any]:
     return {
         "direction": setup.direction,
         "risk_level": setup.risk_level.value,
-        "entry_price": setup.entry_price,
-        "stop_loss": setup.stop_loss,
-        "take_profit": setup.take_profit,
+        "entry_price": _px(setup.entry_price),
+        "stop_loss": _px(setup.stop_loss),
+        "take_profit": _px(setup.take_profit),
         "rr_ratio": round(setup.rr_ratio, 2),
-        "nearest_support": setup.nearest_support,
-        "nearest_resistance": setup.nearest_resistance,
+        "nearest_support": _px(setup.nearest_support),
+        "nearest_resistance": _px(setup.nearest_resistance),
     }
 
 

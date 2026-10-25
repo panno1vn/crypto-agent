@@ -52,7 +52,8 @@ class LLMConfig:
     base_url: str
     timeout_s: float = 120.0
     num_ctx: int = 4096
-    num_predict: int = 300
+    # 300 cắt ngang 3/20 câu của 7b ở N33 (mất câu disclaimer cuối) → 450.
+    num_predict: int = 450
     temperature: float = 0.1
     seed: int = 42
     keep_alive: str = "1h"
