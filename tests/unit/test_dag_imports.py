@@ -69,13 +69,22 @@ def test_dag_import_va_keyword_khop_source(dag_file):
             errors.append(f"{dag_file.name}:{lineno} {module_name} không có {name!r}")
             continue
         obj = getattr(module, name)
-        if not callable(obj):
+        calls = _keyword_calls(tree, name)
+        if not callable(obj) or not any(kws for kws, _ in calls):
             continue
-        params = inspect.signature(obj).parameters
+        # 2026-10-25: exception kế thừa ValueError không có __init__ riêng →
+        # inspect.signature raise; trước đây làm test SẬP (lộ khi script đầu
+        # tiên import RiskInputError chỉ để `except`). Giờ chỉ đọc chữ ký khi
+        # tên được gọi với keyword; đọc không được thì ghi lỗi, không bỏ qua.
+        try:
+            params = inspect.signature(obj).parameters
+        except (TypeError, ValueError) as e:
+            errors.append(f"{dag_file.name}: không đọc được chữ ký {name}: {e}")
+            continue
         accepts_kwargs = any(
             p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
         )
-        for kws, call_line in _keyword_calls(tree, name):
+        for kws, call_line in calls:
             unknown = [k for k in kws if k not in params]
             if unknown and not accepts_kwargs:
                 errors.append(
