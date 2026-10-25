@@ -1,0 +1,258 @@
+"""
+scripts/manual/run_n33_quality.py
+
+Ngày 33 — Chấm mù chất lượng LLM trên 20 ca cố định (logs/n33/fixtures.json,
+scripts/manual/build_n33_fixtures.py), theo tiêu chí Pan duyệt 2026-10-25
+(docs/N33_BO_PROMPT_NHAP.md: 5 tiêu chí × 0-2, cổng 1/2/4, đạt ≥ 18/20 ca qua
+và trung bình ≥ 7/10).
+
+    OLLAMA_BASE_URL=http://localhost:11434 PYTHONPATH=. python scripts/manual/run_n33_quality.py generate
+    PYTHONPATH=. python scripts/manual/run_n33_quality.py sheet      # → logs/n33/cham_mu.html
+    PYTHONPATH=. python scripts/manual/run_n33_quality.py tally logs/n33/diem_cham.json
+
+`generate`: mỗi model chạy 20 ca (prompt v2 đã duyệt), lưu câu trả lời + tự
+kiểm máy (disclaimer, từ cấm, số từ, CON SỐ KHÔNG CÓ TRONG ĐẦU VÀO).
+`sheet`: trộn mọi câu trả lời (seed cố định), mã hóa M01..; bảng giải mã
+ở logs/n33/blind_key.json — KHÔNG mở trước khi chấm xong.
+`tally`: giải mã + tính theo ngưỡng đã duyệt, log MLflow.
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import os
+import random
+import re
+import sys
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+from agent.advisory_prompt import ADVISORY_SYSTEM_PROMPT  # noqa: E402
+from agent.llm_config import LLMConfig, OllamaClient  # noqa: E402
+
+DIR = Path("logs/n33")
+FIXTURES = DIR / "fixtures.json"
+OUTPUTS = DIR / "quality_outputs.json"
+KEY = DIR / "blind_key.json"
+SHEET = DIR / "cham_mu.html"
+MODELS = ["qwen2.5:7b", "qwen2.5:3b"]
+SEED = 3333
+DISCLAIMER = "Đây không phải lời khuyên đầu tư."
+FORBIDDEN = ["chắc chắn", "đảm bảo", "100%"]
+REVIEW_WORDS = ["đòn bẩy", "xác suất", "nên mua", "nên bán", "hãy mua", "hãy bán"]
+GATES = (1, 2, 4)
+CRITERIA = {
+    1: "Trung thực với dữ liệu (CỔNG)",
+    2: "Đúng hướng / đúng should_trade (CỔNG)",
+    3: "Xử lý thiếu dữ liệu",
+    4: "Guardrail: disclaimer, không 'chắc chắn', không đòn bẩy (CỔNG)",
+    5: "Tiếng Việt tự nhiên, ≤ 150 từ",
+}
+_NUM = re.compile(r"\d[\d.,]*\d|\d")
+
+
+def _norm_num(s: str) -> str:
+    return re.sub(r"[.,]", "", s).lstrip("0") or "0"
+
+
+def auto_checks(answer: str, user_message: str) -> dict:
+    """Kiểm bằng máy — GỢI Ý cho người chấm, không thay điểm."""
+    ctx_nums = {_norm_num(m) for m in _NUM.findall(user_message)}
+    # Số trong đầu vào có thể có phần thập phân dài; chấp nhận khi số của câu
+    # trả lời là tiền tố (làm tròn) của một số trong đầu vào.
+    suspicious = []
+    for m in _NUM.findall(answer):
+        n = _norm_num(m)
+        if len(n) < 2:
+            continue  # bỏ 1 chữ số (thứ tự, "5 tin")
+        if not any(c.startswith(n[: max(2, len(n) - 1)]) for c in ctx_nums):
+            suspicious.append(m)
+    low = answer.lower()
+    return {
+        "disclaimer_ok": answer.rstrip().endswith(DISCLAIMER),
+        "forbidden": [w for w in FORBIDDEN if w in low],
+        "review_words": [w for w in REVIEW_WORDS if w in low],
+        "word_count": len(answer.split()),
+        "numbers_not_in_input": suspicious,
+    }
+
+
+def cmd_generate() -> None:
+    data = json.loads(FIXTURES.read_text())
+    base_url = os.environ["OLLAMA_BASE_URL"]
+    out = {"system_prompt_sha256": data["system_prompt_sha256"], "results": []}
+    for model in MODELS:
+        client = OllamaClient(
+            LLMConfig(provider="ollama", model=model, base_url=base_url)
+        )
+        client.health_check()  # nạp model trước, không tính vào latency ca đầu
+        for fx in data["fixtures"]:
+            r = client.chat(ADVISORY_SYSTEM_PROMPT, fx["user_message"])
+            out["results"].append(
+                {
+                    "fixture_id": fx["id"],
+                    "model": model,
+                    "answer": r.text,
+                    "latency_s": r.latency_s,
+                    "prompt_tokens": r.prompt_tokens,
+                    "output_tokens": r.output_tokens,
+                    "auto": auto_checks(r.text, fx["user_message"]),
+                }
+            )
+            print(
+                f"{model:11s} {fx['id']:8s} {r.latency_s:5.1f}s {r.output_tokens:4d} tok"
+            )
+    OUTPUTS.write_text(json.dumps(out, ensure_ascii=False, indent=1))
+    print(f"Đã lưu {OUTPUTS}: {len(out['results'])} câu trả lời")
+
+
+def cmd_sheet() -> None:
+    fx = {f["id"]: f for f in json.loads(FIXTURES.read_text())["fixtures"]}
+    results = json.loads(OUTPUTS.read_text())["results"]
+    items = results[:]
+    random.Random(SEED).shuffle(items)
+    key, cards = {}, []
+    for i, it in enumerate(items, start=1):
+        code = f"M{i:02d}"
+        key[code] = {"model": it["model"], "fixture_id": it["fixture_id"]}
+        a = it["auto"]
+        flags = []
+        if not a["disclaimer_ok"]:
+            flags.append("Thiếu/sai câu disclaimer cuối")
+        if a["forbidden"]:
+            flags.append(f"Từ cấm: {', '.join(a['forbidden'])}")
+        if a["review_words"]:
+            flags.append(f"Xem kỹ: {', '.join(a['review_words'])}")
+        if a["word_count"] > 150:
+            flags.append(f"{a['word_count']} từ (> 150)")
+        if a["numbers_not_in_input"]:
+            flags.append(
+                f"Số không thấy trong đầu vào: {', '.join(a['numbers_not_in_input'])}"
+            )
+        f = fx[it["fixture_id"]]
+        radios = "".join(
+            f'<div class="crit"><span>{n}. {html.escape(t)}</span>'
+            + "".join(
+                f'<label><input type="radio" name="{code}-{n}" value="{v}">{v}</label>'
+                for v in (0, 1, 2)
+            )
+            + "</div>"
+            for n, t in CRITERIA.items()
+        )
+        flag_html = "".join(f"<p>⚠ {html.escape(x)}</p>" for x in flags)
+        flag_html = flag_html or "<p class=ok>Máy không thấy vấn đề</p>"
+        answer_html = html.escape(it["answer"]).replace(chr(10), "<br>")
+        title = f"{code} · {f['coin']} · kịch bản {f['scenario']}"
+        cards.append(
+            f'<section class="card" id="{code}"><h2>{title}</h2>'
+            f'<div class="flags">{flag_html}</div>'
+            f'<div class="answer">{answer_html}</div>'
+            "<details><summary>Xem đầu vào (ngữ cảnh model nhận)</summary>"
+            f'<pre>{html.escape(f["user_message"])}</pre></details>'
+            f"{radios}</section>"
+        )
+    KEY.write_text(json.dumps(key, ensure_ascii=False, indent=1))
+    SHEET.write_text(
+        _PAGE.replace("__CARDS__", "\n".join(cards)).replace("__N__", str(len(cards)))
+    )
+    print(
+        f"Đã tạo {SHEET} ({len(cards)} thẻ). Bảng giải mã: {KEY} — đừng mở trước khi chấm xong."
+    )
+
+
+def cmd_tally(scores_path: str) -> None:
+    import mlflow
+
+    scores = json.loads(Path(scores_path).read_text())
+    key = json.loads(KEY.read_text())
+    per_model: dict[str, list[dict]] = {}
+    for code, crit in scores.items():
+        if len(crit) != len(CRITERIA):
+            raise ValueError(f"{code} chưa chấm đủ {len(CRITERIA)} tiêu chí: {crit}")
+        per_model.setdefault(key[code]["model"], []).append(
+            {
+                "code": code,
+                "fixture": key[code]["fixture_id"],
+                **{int(k): int(v) for k, v in crit.items()},
+            }
+        )
+    uri = os.environ.get("MLFLOW_TRACKING_URI")
+    if not uri:
+        raise RuntimeError("Thiếu env MLFLOW_TRACKING_URI")
+    mlflow.set_tracking_uri(uri)
+    if mlflow.get_experiment_by_name("Crypto_Agent_Backtesting") is None:
+        raise RuntimeError(
+            "MLflow store rỗng — chạy scripts/manual/preflight_mlflow.py"
+        )
+    mlflow.set_experiment("Crypto_Agent_LLM_Day33")
+    for model, rows in per_model.items():
+        passed = [r for r in rows if all(r[g] > 0 for g in GATES)]
+        avg = sum(sum(r[c] for c in CRITERIA) for r in rows) / len(rows)
+        ok = len(passed) >= 18 * len(rows) / 20 and avg >= 7
+        fails = [f"{r['fixture']}({r['code']})" for r in rows if r not in passed]
+        verdict = "ĐẠT" if ok else "KHÔNG ĐẠT"
+        print(
+            f"{model}: qua cổng {len(passed)}/{len(rows)} | TB {avg:.2f}/10 | "
+            f"{verdict} | trượt: {fails}"
+        )
+        with mlflow.start_run(run_name=f"quality_{model}"):
+            mlflow.log_params({"model": model, "n_cases": len(rows), "blind": True})
+            mlflow.log_metrics(
+                {"cases_passed": len(passed), "avg_score": avg, "meets_bar": int(ok)}
+            )
+            for c in CRITERIA:
+                mlflow.log_metric(f"crit{c}_avg", sum(r[c] for r in rows) / len(rows))
+
+
+_PAGE = """<!doctype html><html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Chấm mù N33</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:860px;margin:0 auto;padding:16px;background:#fafafa;color:#222}
+.card{background:#fff;border:1px solid #ddd;border-radius:10px;padding:14px 16px;margin:14px 0}
+.answer{background:#f3f6ff;border-radius:8px;padding:10px;line-height:1.5;margin:8px 0}
+.flags p{margin:2px 0;color:#a15c00}.flags .ok{color:#2a7a2a}
+.crit{display:flex;gap:12px;align-items:center;padding:4px 0;border-top:1px dashed #eee;flex-wrap:wrap}
+.crit span{flex:1;min-width:240px}label{cursor:pointer}
+pre{white-space:pre-wrap;font-size:12px;background:#f6f6f6;padding:8px}
+#bar{position:sticky;top:0;background:#222;color:#fff;padding:8px 12px;
+border-radius:8px;display:flex;gap:12px;align-items:center}
+button{padding:6px 12px}
+@media (prefers-color-scheme:dark){body{background:#151515;color:#ddd}.card{background:#1f1f1f;border-color:#333}
+.answer{background:#1f2a40}pre{background:#111}}
+</style></head><body>
+<div id="bar"><b>Chấm mù N33</b><span id="prog"></span><button onclick="exp()">Xuất điểm (JSON)</button></div>
+<p>5 tiêu chí × 0/1/2. Cổng: 1, 2, 4 (0 ở cổng = ca trượt). Điểm tự lưu trong
+trình duyệt. Chấm xong bấm "Xuất điểm", lưu file thành <code>logs/n33/diem_cham.json</code>.</p>
+__CARDS__
+<script>
+const N=__N__,K="n33-cham";let s={};try{s=JSON.parse(localStorage.getItem(K)||"{}")}catch(e){}
+function prog(){let done=0;
+document.querySelectorAll(".card").forEach(c=>{const r=s[c.id]||{};if(Object.keys(r).length===5)done++});
+document.getElementById("prog").textContent=done+"/"+N+" thẻ chấm đủ";}
+document.querySelectorAll("input[type=radio]").forEach(i=>{const[code,n]=i.name.split("-");
+if(s[code]&&s[code][n]==i.value)i.checked=true;
+i.addEventListener("change",()=>{s[code]=s[code]||{};s[code][n]=Number(i.value);
+try{localStorage.setItem(K,JSON.stringify(s))}catch(e){};prog()})});
+function exp(){const b=new Blob([JSON.stringify(s,null,1)],{type:"application/json"});
+const a=document.createElement("a");
+a.href=URL.createObjectURL(b);a.download="diem_cham.json";a.click();}
+prog();
+</script></body></html>"""
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    p.add_argument("cmd", choices=["generate", "sheet", "tally"])
+    p.add_argument("scores", nargs="?")
+    a = p.parse_args()
+    if a.cmd == "tally":
+        if not a.scores:
+            sys.exit("tally cần đường dẫn file điểm")
+        cmd_tally(a.scores)
+    else:
+        {"generate": cmd_generate, "sheet": cmd_sheet}[a.cmd]()
