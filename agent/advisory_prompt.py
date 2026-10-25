@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
+from agent.guardrails import DISCLAIMER
 from agent.risk_manager import TradeSetup
 from agent.signal_aggregator import FinalSignal
 
@@ -37,7 +38,7 @@ ADVISORY_SYSTEM_PROMPT = (
     "4. confidence là độ mạnh của tín hiệu tổng hợp, KHÔNG phải xác suất thắng.\n"
     "5. Không dùng các từ 'chắc chắn', 'đảm bảo', '100%'. Không khuyên dùng đòn bẩy.\n"
     "6. Tiếng Việt tự nhiên, tối đa 150 từ.\n"
-    "7. Kết thúc bằng đúng câu: 'Đây không phải lời khuyên đầu tư.'"
+    f"7. Kết thúc bằng đúng câu: '{DISCLAIMER}'"
 )
 
 
