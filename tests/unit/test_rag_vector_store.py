@@ -25,6 +25,7 @@ from rag.vector_store import (  # noqa: E402
     VectorSpaceMismatchError,
     get_collection,
     read_hnsw_space,
+    reset_collection,
 )
 
 
@@ -208,3 +209,52 @@ def test_upsert_khong_xoa_key_cu_khi_metadata_moi_thieu_key(client):
         "cập nhật lại cảnh báo trong rag/ingestion.py, bug này không "
         "còn tồn tại."
     )
+
+
+def _them_record(col, prefix: str, n: int, coins: "list[str] | None") -> None:
+    meta = [{"msg_id": i, **({"coins": coins} if coins else {})} for i in range(n)]
+    col.add(
+        ids=[f"{prefix}:{i}" for i in range(n)],
+        embeddings=[[float(i)] + [0.1] * 767 for i in range(n)],
+        documents=[f"{prefix} {i}" for i in range(n)],
+        metadatas=meta,
+    )
+
+
+def test_chroma_delete_collection_ro_metadata_sang_collection_cung_ten(client):
+    """
+    CANARY cho bug của CHROMA (không phải của repo), tái hiện 2026-10-24:
+    delete_collection rồi tạo lại CÙNG TÊN thì record mới THIẾU key
+    `coins` nhận `coins` của record cũ. Đây là nguyên nhân 5.655 tin không
+    có coin mang tag coin của tin khác sau `ingest_to_chroma.py --reset`
+    ngày 2026-10-08 (nhật ký 2026-10-24_bug_extract-coins-...).
+
+    Test ĐỎ nghĩa là chromadb đã sửa bug: có thể bỏ bước xóa record trước
+    trong reset_collection().
+    """
+    name = _unique_name("test-reset-leak-raw")
+    col = client.create_collection(name, metadata={"hnsw:space": "cosine"})
+    _them_record(col, "cu", 20, ["OLD"])
+    client.delete_collection(name)
+    col = client.create_collection(name, metadata={"hnsw:space": "cosine"})
+    _them_record(col, "moi", 20, None)
+
+    leaked = sum("coins" in m for m in col.get(include=["metadatas"])["metadatas"])
+    assert leaked > 0, (
+        "chromadb đã sửa bug rò metadata khi tạo lại collection cùng tên — "
+        "cập nhật comment trong reset_collection()"
+    )
+
+
+def test_reset_collection_khong_ro_metadata_cu(client):
+    """reset_collection() xóa record trước khi xóa collection → không rò."""
+    name = _unique_name("test-reset-leak")
+    col = get_collection(client=client, name=name)
+    _them_record(col, "cu", 20, ["OLD"])
+
+    col = reset_collection(client=client, name=name)
+    assert col.count() == 0
+    _them_record(col, "moi", 20, None)
+
+    metas = col.get(include=["metadatas"])["metadatas"]
+    assert [m for m in metas if "coins" in m] == []

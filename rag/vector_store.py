@@ -262,6 +262,9 @@ def get_collection(
     return collection
 
 
+_RESET_DELETE_PAGE = 5000
+
+
 def reset_collection(client=None, name: str = CHROMA_COLLECTION):
     """
     Xóa và tạo lại collection với cấu hình đúng (space + enrich_fingerprint).
@@ -276,9 +279,26 @@ def reset_collection(client=None, name: str = CHROMA_COLLECTION):
         client = get_chroma_client()
 
     try:
-        client.delete_collection(name=name)
-        logger.warning(f"[CHROMA] Đã XÓA collection '{name}'")
+        old = client.get_collection(name=name)
     except Exception as e:
+        old = None
         logger.info(f"[CHROMA] Không có collection '{name}' để xóa ({e})")
+
+    if old is not None:
+        # BUG CHROMA (1.5.9, cả EphemeralClient lẫn server, tái hiện
+        # 2026-10-24): delete_collection rồi tạo lại CÙNG TÊN thì record mới
+        # THIẾU một key metadata "thừa hưởng" giá trị của record cũ — reset
+        # 10-08 làm 5.655 tin không có coin mang `coins` của tin khác.
+        # delete(ids) từng record trước thì không rò. Pin bằng
+        # test_reset_collection_khong_ro_metadata_cu.
+        deleted = 0
+        while True:
+            ids = old.get(include=[], limit=_RESET_DELETE_PAGE)["ids"]
+            if not ids:
+                break
+            old.delete(ids=ids)
+            deleted += len(ids)
+        client.delete_collection(name=name)
+        logger.warning(f"[CHROMA] Đã XÓA {deleted} record và collection '{name}'")
 
     return get_collection(client=client, name=name, create=True)
