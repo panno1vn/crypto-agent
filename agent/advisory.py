@@ -1,0 +1,102 @@
+"""
+agent/advisory.py
+
+N34 — Sinh phần GIẢI THÍCH cho một tín hiệu, qua guardrail bằng code.
+
+Nguyên tắc (kiến trúc Pan duyệt 2026-10-25, docs/GHI_CHU_NGAY33.md §4):
+  - Số liệu (hướng, confidence, entry/SL/TP) KHÔNG đến từ LLM — lấy từ
+    FinalSignal/TradeSetup (agent/agent_output.py).
+  - LLM lỗi không làm mất tín hiệu: trả status "llm_error", người gọi vẫn ghi
+    signal_log và đăng thông báo dự phòng + cảnh báo cho Pan.
+  - Vi phạm guardrail (từ cấm) → sinh lại với SEED KHÁC; hết lượt →
+    "guardrail_blocked", không đăng giải thích.
+
+Chỉ bắt lỗi hạ tầng đã biết (mạng, tràn context, nội dung rỗng, JSON hỏng);
+lỗi lập trình (TypeError, AttributeError…) vẫn ném ra.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Literal, Optional
+
+import requests
+
+from agent.advisory_prompt import ADVISORY_SYSTEM_PROMPT, build_advisory_user_message
+from agent.guardrails import apply_guardrails
+from agent.llm_config import ContextOverflowError
+from agent.risk_manager import TradeSetup
+from agent.signal_aggregator import FinalSignal
+from data_pipeline.logger import get_logger
+
+logger = get_logger(__name__)
+
+FALLBACK_MESSAGE = "Phần giải thích tạm thời không khả dụng; tín hiệu vẫn được ghi nhận như bình thường."
+ExplanationStatus = Literal["ok", "llm_error", "guardrail_blocked"]
+_INFRA_ERRORS = (
+    requests.RequestException,
+    ContextOverflowError,
+    RuntimeError,
+    ValueError,
+    KeyError,
+)
+
+
+@dataclass(frozen=True)
+class ExplanationResult:
+    status: ExplanationStatus
+    body: Optional[str]  # đã bỏ disclaimer LLM tự viết; None khi không đăng
+    model: str
+    attempts: int
+    violations: list[str] = field(default_factory=list)
+    error: Optional[str] = None
+
+
+def explain_signal(
+    client: Any,
+    signal: FinalSignal,
+    setup: Optional[TradeSetup],
+    news: list[dict[str, Any]],
+    max_attempts: int = 2,
+) -> ExplanationResult:
+    """Ghép ngữ cảnh từ tín hiệu + tin rồi sinh giải thích (đường chạy thật)."""
+    user = build_advisory_user_message(signal, setup, news)
+    return explain_message(client, signal.coin, user, max_attempts=max_attempts)
+
+
+def explain_message(
+    client: Any, coin: str, user: str, max_attempts: int = 2
+) -> ExplanationResult:
+    """
+    Lõi: sinh giải thích từ message ĐÃ GHÉP. Tách riêng để chạy lại đúng 20 ca
+    chấm N33 (logs/n33/fixtures.json lưu message do build_advisory_user_message
+    ghép) mà không cần Chroma.
+    """
+    if max_attempts < 1:
+        raise ValueError(f"max_attempts phải >= 1: {max_attempts}")
+    model = client.cfg.model
+    violations: list[str] = []
+    for attempt in range(1, max_attempts + 1):
+        try:
+            res = client.chat(
+                ADVISORY_SYSTEM_PROMPT, user, seed=client.cfg.seed + attempt - 1
+            )
+        except _INFRA_ERRORS as e:
+            logger.error(
+                f"[ADVISORY] {coin}: LLM {model} lỗi lần {attempt} — đăng tín hiệu "
+                f"không kèm giải thích",
+                exc_info=True,
+            )
+            return ExplanationResult(
+                "llm_error", None, model, attempt, error=f"{type(e).__name__}: {e}"
+            )
+        g = apply_guardrails(res.text)
+        if g.ok:
+            return ExplanationResult("ok", g.text, model, attempt)
+        violations = g.violations or ["rỗng sau khi bỏ disclaimer"]
+        logger.warning(
+            f"[ADVISORY] {coin}: lần {attempt} vi phạm guardrail {violations}"
+        )
+    return ExplanationResult(
+        "guardrail_blocked", None, model, max_attempts, violations=violations
+    )

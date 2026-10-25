@@ -110,7 +110,11 @@ class OllamaClient:
             raise LLMConfigError(f"OllamaClient nhận provider={cfg.provider!r}")
         self.cfg = cfg
 
-    def chat(self, system: str, user: str) -> LLMResult:
+    def chat(self, system: str, user: str, seed: int | None = None) -> LLMResult:
+        """
+        seed=None → cfg.seed. Sinh lại sau vi phạm guardrail PHẢI đổi seed:
+        temperature 0.1 + cùng seed cho ra gần như y hệt câu vừa bị chặn.
+        """
         cfg = self.cfg
         t0 = time.perf_counter()
         resp = requests.post(
@@ -125,7 +129,7 @@ class OllamaClient:
                 "keep_alive": cfg.keep_alive,
                 "options": {
                     "temperature": cfg.temperature,
-                    "seed": cfg.seed,
+                    "seed": cfg.seed if seed is None else seed,
                     "num_ctx": cfg.num_ctx,
                     "num_predict": cfg.num_predict,
                 },
