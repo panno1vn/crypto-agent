@@ -19,18 +19,23 @@ sổ nằm TRONG khoảng có sentiment, xem query ở docs/GHI_CHU_NGAY32.md.
 
 Cache: chuỗi thành phần mỗi coin lưu ở --cache-dir (CSV). Chạy lại với
 ngưỡng/quantile khác không cần gọi lại DB. Đổi start/end/recompute thì
-tên file cache đổi theo, không dùng nhầm cache cũ.
+tên file cache đổi theo, không dùng nhầm cache cũ. Dữ liệu đổi mà tham số giữ
+nguyên (backfill, re-tag coin) thì fingerprint (.fingerprint.json cạnh cache)
+lệch → raise, phải --refresh. Cache tạo trước 2026-10-25 không có fingerprint:
+chỉ đọc khi có --allow-legacy-cache (tái tạo run cũ).
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from agent.ablation import (
@@ -45,6 +50,7 @@ from agent.ablation import (
 )
 from agent.signal_aggregator import load_signal_weights
 from data_pipeline.logger import get_logger
+from data_pipeline.symbols import to_base_symbol
 from rag.config import (
     NEWS_CONFIRMATION_LOWER_THRESHOLD,
     NEWS_CONFIRMATION_MIN_MESSAGE_COUNT,
@@ -67,6 +73,48 @@ def _require_env(name: str) -> str:
     return value
 
 
+# Dấu vân tay dữ liệu đầu vào của cache. Tên file cache chỉ gồm tham số, nên
+# khi DỮ LIỆU đổi (backfill, re-tag coin nợ #16 2026-10-25) mà tham số giữ
+# nguyên, cache cũ được dùng lại im lặng và ablation ra đúng số cũ.
+_FP_TELEGRAM_SQL = text(
+    "SELECT count(*) AS n, count(sentiment_score) AS n_sent, "
+    "coalesce(round(sum(sentiment_score), 3), 0)::text AS s "
+    "FROM telegram_messages "
+    "WHERE CAST(:coin AS varchar) = ANY(coins_mentioned) "
+    "AND created_at >= :since AND created_at < :until"
+)
+_FP_OHLCV_SQL = text(
+    "SELECT count(*) FROM ohlcv WHERE coin = :pair "
+    "AND open_time >= :since AND open_time < :until"
+)
+_FP_OHLCV_LOOKBACK = timedelta(days=60)  # EMA50 khung 1d cần ~50 nến trước start
+
+
+async def _data_fingerprint(engine, coin: str, args) -> dict:
+    async with engine.connect() as conn:
+        tg = (
+            await conn.execute(
+                _FP_TELEGRAM_SQL,
+                {
+                    "coin": to_base_symbol(coin),
+                    "since": args.start - timedelta(hours=args.sentiment_window_hours),
+                    "until": args.end,
+                },
+            )
+        ).one()
+        n_ohlcv = (
+            await conn.execute(
+                _FP_OHLCV_SQL,
+                {
+                    "pair": coin,
+                    "since": args.start - _FP_OHLCV_LOOKBACK,
+                    "until": args.end,
+                },
+            )
+        ).scalar_one()
+    return {"tg_n": tg.n, "tg_n_sent": tg.n_sent, "tg_sum": tg.s, "ohlcv_n": n_ohlcv}
+
+
 def _cache_path(cache_dir: Path, coin: str, args) -> Path:
     key = (
         f"{coin}_{args.start:%Y%m%d}_{args.end:%Y%m%d}"
@@ -77,14 +125,31 @@ def _cache_path(cache_dir: Path, coin: str, args) -> Path:
 
 async def _load_components(coin: str, args) -> pd.DataFrame:
     path = _cache_path(Path(args.cache_dir), coin, args)
-    if path.exists() and not args.refresh:
-        logger.info(f"[ABLATION] Dùng cache {path}")
-        return read_components_csv(path)
-
+    fp_path = path.with_suffix(".fingerprint.json")
     engine = create_async_engine(
         get_db_dsn().replace("postgresql://", "postgresql+asyncpg://", 1)
     )
     try:
+        fingerprint = await _data_fingerprint(engine, coin, args)
+        if path.exists() and not args.refresh:
+            if not fp_path.exists():
+                if not args.allow_legacy_cache:
+                    raise RuntimeError(
+                        f"Cache {path} không có fingerprint (tạo trước 2026-10-25) — "
+                        "không biết dữ liệu còn khớp. --refresh để dựng lại, hoặc "
+                        "--allow-legacy-cache để cố ý đọc (tái tạo run cũ)."
+                    )
+                logger.warning(f"[ABLATION] Đọc cache CŨ không fingerprint {path}")
+                return read_components_csv(path)
+            cached = json.loads(fp_path.read_text())
+            if cached != fingerprint:
+                raise RuntimeError(
+                    f"Dữ liệu đã đổi so với cache {path}: {cached} != {fingerprint}. "
+                    "--refresh (kèm --cache-dir mới nếu cần giữ cache cũ)."
+                )
+            logger.info(f"[ABLATION] Dùng cache {path} (fingerprint khớp)")
+            return read_components_csv(path)
+
         factory = async_sessionmaker(engine, expire_on_commit=False)
         async with factory() as session:
             df = await build_component_series(
@@ -99,6 +164,7 @@ async def _load_components(coin: str, args) -> pd.DataFrame:
         await engine.dispose()
     path.parent.mkdir(parents=True, exist_ok=True)
     write_components_csv(df, path)
+    fp_path.write_text(json.dumps(fingerprint))
     return df
 
 
@@ -124,6 +190,11 @@ def main() -> None:
     p.add_argument("--sides", choices=["both", "long"], default="both")
     p.add_argument("--cache-dir", default="data/ablation_cache")
     p.add_argument("--refresh", action="store_true", help="bỏ qua cache, gọi lại DB")
+    p.add_argument(
+        "--allow-legacy-cache",
+        action="store_true",
+        help="cho đọc cache không có fingerprint (chỉ để tái tạo run cũ)",
+    )
     args = p.parse_args()
 
     import mlflow
