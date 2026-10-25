@@ -15,11 +15,18 @@ docs/GHI_CHU_NGAY32.md):
 - Kiểm lại 2026-10-09, cửa sổ 06-06 → 10-07 (cùng trọng số): news vẫn kém;
   sentiment đổi dấu (+1.0 điểm %), chưa đủ để tăng. Run d9104f21…,
   67776105…, 11f94676…
-- Sentiment không cải thiện ở mọi quantile/trọng số đã thử → hạ về 0.05
-  theo điều kiện roadmap. TA-only đo được tốt nhất; giữ 0.05 (không phải 0)
-  vì 80 lệnh/~35 ngày đánh giá chưa đủ để kết luận sentiment vô dụng.
+- (10-08) Sentiment không cải thiện ở mọi quantile/trọng số đã thử → hạ về
+  0.05. SAU ĐÓ phát hiện (nợ #16) coins_mentioned sai: BTC sót 40% tin,
+  ETH/SOL ~1/3 tag gắn nhầm → sentiment theo coin bị nhiễu.
+- **2026-10-25, sau re-tag (nợ #16): NÂNG sentiment lên 0.15 (TA 0.85).**
+  Đúng cấu hình nhánh ta_sentiment đã đo. Sentiment ≥ TA ở cả 2 cửa sổ có
+  đoạn đánh giá gần độc lập: 06-06→08-16 tốt 3/kém 1 coin (mean -1.387 →
+  -0.903, run af8e1ad4… / 0087dba3…), 06-06→10-07 tốt 4/kém 0 (21.548 →
+  23.950, run 4c118ac3… / a41e3bc4…). Có dấu hiệu, chưa kiểm định thống
+  kê; mỗi coin chênh vài lệnh. Đo lại bằng walk-forward N67-68.
 - News = 0.0: kém hơn TA-only ở 14/15 cặp (quantile, coin) và trùng nguồn
-  với sentiment (nợ #11). Có dấu hiệu, chưa có kiểm định thống kê.
+  với sentiment (nợ #11). Sau re-tag: news − sentiment kém 4/5 coin
+  (06-06→08-16), lẫn lộn 3/2 (06-06→10-07) → giữ 0. Có dấu hiệu.
 - Ngưỡng should_trade 0.65 lấy từ safety check tuần 7 của roadmap, CHƯA đo.
 
 Đọc từ env để N32 đổi được mà không sửa code. Giá trị sai (không phải số,
@@ -33,8 +40,8 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-SIGNAL_WEIGHT_TECHNICAL: float = float(os.getenv("SIGNAL_WEIGHT_TECHNICAL", "0.95"))
-SIGNAL_WEIGHT_SENTIMENT: float = float(os.getenv("SIGNAL_WEIGHT_SENTIMENT", "0.05"))
+SIGNAL_WEIGHT_TECHNICAL: float = float(os.getenv("SIGNAL_WEIGHT_TECHNICAL", "0.85"))
+SIGNAL_WEIGHT_SENTIMENT: float = float(os.getenv("SIGNAL_WEIGHT_SENTIMENT", "0.15"))
 SIGNAL_WEIGHT_NEWS: float = float(os.getenv("SIGNAL_WEIGHT_NEWS", "0.00"))
 
 SIGNAL_MIN_CONFIDENCE_TO_TRADE: float = float(
