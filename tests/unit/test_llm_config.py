@@ -186,3 +186,21 @@ def test_gia_lam_tron_6_chu_so_co_nghia():
         digits = token.strip('{}":').replace(".", "")
         if digits.isdigit():
             assert len(digits.lstrip("0")) <= 6, token
+
+
+# Ngữ cảnh v2 (2026-10-25): 3b phủ nhận tín hiệu ở 5/20 ca N33 + 4/4 e2e khi
+# sentiment_available=false → ghi KẾT LUẬN bằng tiếng Việt ngay đầu ngữ cảnh.
+def test_ngu_canh_v2_ghi_ket_luan_co_giao_dich():
+    msg = build_advisory_user_message(
+        _signal(True, sentiment_available=False), _setup(), []
+    )
+    lines = msg.splitlines()
+    assert lines[1].startswith("Kết luận của hệ thống: CÓ tín hiệu MUA (long)")
+    assert "không phải lý do" in msg.lower()  # thiếu sentiment ≠ không có tín hiệu
+
+
+def test_ngu_canh_v2_ghi_ket_luan_khong_giao_dich():
+    msg = build_advisory_user_message(_signal(False), None, [])
+    assert msg.splitlines()[1].startswith(
+        "Kết luận của hệ thống: KHÔNG có tín hiệu giao dịch"
+    )

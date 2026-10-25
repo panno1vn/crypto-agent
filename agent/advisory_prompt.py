@@ -25,6 +25,12 @@ from agent.signal_aggregator import FinalSignal
 
 NEWS_CHAR_CAP = 600
 MAX_NEWS = 5
+# Ngữ cảnh v2 (2026-10-25): dòng "Kết luận của hệ thống" bằng tiếng Việt ngay đầu.
+# v1 chỉ có JSON → qwen2.5:3b phủ nhận tín hiệu ở 5/20 ca chấm N33 và 4/4 coin
+# e2e khi sentiment_available=false (hiểu "thiếu tin" thành "không có tín hiệu").
+# Đổi nội dung ngữ cảnh = tăng CONTEXT_VERSION (đi vào prompt_sha256 của AgentOutput).
+CONTEXT_VERSION = 2
+_SIDE_VI = {"long": "MUA (long)", "short": "BÁN (short)"}
 
 ADVISORY_SYSTEM_PROMPT = (
     "Bạn là trợ lý giải thích tín hiệu crypto cho người dùng Việt Nam.\n"
@@ -89,10 +95,22 @@ def build_advisory_user_message(
     if signal.should_trade and setup is None:
         raise ValueError("should_trade=True nhưng thiếu TradeSetup")
 
-    lines = [
-        "NGỮ CẢNH",
-        "Tín hiệu: " + json.dumps(_signal_block(signal), ensure_ascii=False),
-    ]
+    if signal.should_trade:
+        verdict = (
+            f"Kết luận của hệ thống: CÓ tín hiệu {_SIDE_VI[signal.direction]}, "
+            "có thiết lập lệnh bên dưới."
+        )
+    else:
+        verdict = (
+            "Kết luận của hệ thống: KHÔNG có tín hiệu giao dịch (độ mạnh chưa đủ)."
+        )
+    lines = ["NGỮ CẢNH", verdict]
+    if not signal.sentiment_available:
+        lines.append(
+            "Lưu ý: thiếu dữ liệu sentiment/tin tức — đây KHÔNG phải lý do để đổi "
+            "kết luận trên, chỉ cần nói rõ phần nào thiếu."
+        )
+    lines.append("Tín hiệu: " + json.dumps(_signal_block(signal), ensure_ascii=False))
     if setup is not None:
         lines.append(
             "Thiết lập lệnh: " + json.dumps(_setup_block(setup), ensure_ascii=False)
