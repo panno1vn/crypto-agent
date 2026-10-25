@@ -42,6 +42,59 @@ def test_extract_coins_no_match():
     assert coins == []
 
 
+# Nợ #16 (2026-10-24): bản cũ so CHUỖI CON (`coin in text.upper()`), bỏ sót
+# "Bitcoin" (2294/5744 tin) và gắn nhầm "WHETHER"→ETH, "SOLD"→SOL (~1/3 tag
+# ETH/SOL). Mọi ca dưới đây lấy từ tin thật trong telegram_messages.
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        # Bỏ sót: tên đầy đủ, không có ticker
+        ("Bitcoin củng cố sau khi giảm 3% khi nỗi lo về AI", ["BTC"]),
+        ("Ripple Escrow wallet transferred to Ripple", ["XRP"]),
+        ("SEC APPROVES FIRST 3X BITCOIN & ETHER ETPs", ["BTC", "ETH"]),
+        ("Solana và Cardano cùng tăng", ["SOL", "ADA"]),
+        ("Binance Coin (BNB) bốc hơi 25%", ["BNB"]),
+        ("Chainlink xBridge cho phép chuyển tài sản", ["LINK"]),
+        # Gắn nhầm: ticker nằm trong từ khác
+        ("become a major test of whether prediction markets", []),
+        ("Tether đạt lợi nhuận kỷ lục", []),
+        ("Bộ trưởng Quốc phòng Mỹ Hegseth: tối nay", []),
+        ("Add AML and ETHICS compliance", []),
+        ("CEO Goldman Sachs Solomon: kinh tế Mỹ", []),
+        ("company director reportedly sold nearly $1.3M", []),
+        ("Ngân hàng trung ương Canada giữ lãi suất", []),
+        ("Community call tối nay", []),
+        # Từ trùng ticker nhưng không phải coin
+        ("CEO OpenAI phát động thử thách tạo Sol GPT-5.6", []),
+        ("Đọc tại đây: [LINK BÀI](https://x.com/abc)", []),
+        ("Bitcoin Cash (BCH) và Bitcoin SV tăng", []),
+        ("Binance thông báo niêm yết token mới", []),
+        ("Hầu hết các altcoin đang tron giai đoạn phân phối", []),  # "trong" gõ thiếu g
+        ("Airbnb dự kiến doanh thu quý 3", []),
+        # Bí danh viết dính / hệ sinh thái
+        ("stock built on #BNBChain", ["BNB"]),
+        ("emergency XRPL 3.4.1 patch", ["XRP"]),
+        ("Tron lập quỹ tài trợ $100M", ["TRX"]),
+        # Dạng ticker hợp lệ
+        ("$ETH breaks out", ["ETH"]),
+        ("bullish #SOL ở giá 22u", ["SOL"]),
+        ("ETH/USDT long 10x", ["ETH"]),
+        ("SOL đã giảm xuống dưới 80 USDT", ["SOL"]),
+        ("#2 Short LINK USDT (20x- 30x)", ["LINK"]),
+        ("Thena là sàn trên BNB Chain", ["BNB"]),
+        ("huge crypto holdings in bitcoin-eth-sol-mstr", ["BTC", "ETH", "SOL"]),
+    ],
+)
+def test_extract_coins_ranh_gioi_tu_va_bi_danh(text, expected):
+    assert extract_coins(text) == expected
+
+
+def test_extract_coins_theo_thu_tu_crypto_entities_khong_trung():
+    # Thứ tự cố định + không trùng: coins_mentioned so sánh được giữa 2 lần
+    # gắn tag (script re-tag dựa vào phép so sánh này).
+    assert extract_coins("eth Bitcoin BTC ETH btc") == ["BTC", "ETH"]
+
+
 # ---------------------------------------------------------------------------
 # Group 2: TelegramMessage Pydantic schema — 2 tests
 # ---------------------------------------------------------------------------

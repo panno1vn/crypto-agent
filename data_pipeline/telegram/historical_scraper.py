@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import AsyncGenerator, Optional
@@ -65,12 +66,67 @@ CHECKPOINT_DIR = Path("checkpoints/telegram")
 # ---------------------------------------------------------------------------
 # Helper: coin extraction
 # ---------------------------------------------------------------------------
+# Nợ #16 (2026-10-24): bản cũ `coin in text.upper()` so CHUỖI CON — bỏ sót
+# "Bitcoin" (2294/5744 tin không được gắn BTC) và gắn nhầm "WHETHER"/"TETHER"
+# → ETH, "SOLD"/"SOLOMON" → SOL (~1/3 tag ETH, SOL). Bản này khớp theo RANH
+# GIỚI TỪ + bí danh. Mỗi quyết định dưới đây đo trên 76k tin thật, xem
+# docs/nhat-ky/2026-10-24_bug_extract-coins-so-chuoi-con-bo-sot-bitcoin-gan-nham-eth-sol.md.
+_B = r"(?<!\w)"  # trước: không phải chữ/số ("$BTC", "#SOL", "BTC/USDT" vẫn khớp)
+_E = r"(?!\w)"
+_PAIR = r"(?:USDT|USDC|FDUSD|BUSD|USD)?"  # "BTCUSDT" dính liền vẫn là BTC
+
+
+def _ci(body: str) -> str:
+    """Không phân biệt hoa thường — cho ticker/tên không trùng từ thông dụng."""
+    return rf"(?i:{_B}(?:{body}){_E})"
+
+
+def _cs(body: str) -> str:
+    """Phân biệt hoa thường — cho ticker trùng từ thường (Sol, link, uni...)."""
+    return rf"{_B}(?:{body}){_E}"
+
+
+_COIN_PATTERNS: dict[str, str] = {
+    # "Bitcoin Cash"/"Bitcoin SV" là BCH/BSV, không phải BTC.
+    "BTC": _ci(rf"btc{_PAIR}|xbt|bitcoins?(?!\s*(?:cash|sv)\b)"),
+    "ETH": _ci(rf"eth{_PAIR}|ethereum|ether"),
+    # "BNB Chain" khớp (tin về chain ảnh hưởng BNB); "Binance" (sàn) KHÔNG.
+    "BNB": _ci(rf"bnb{_PAIR}|bnbchain|binance\s+coin"),
+    # "Sol" viết hoa chữ đầu đa số là "GPT-5.6 Sol" (OpenAI) → chỉ SOL/sol.
+    "SOL": _cs(rf"SOL{_PAIR}|sol") + "|" + _ci("solana"),
+    "XRP": _ci(rf"xrp{_PAIR}|xrpl|ripple"),  # XRPL = XRP Ledger
+    "ADA": _cs(rf"ADA{_PAIR}") + "|" + _ci("cardano"),  # "Ada", "CANADA"
+    "DOGE": _ci(rf"doge{_PAIR}|dogecoin"),
+    "DOT": _cs(rf"DOT{_PAIR}") + "|" + _ci("polkadot"),
+    "AVAX": _ci(rf"avax{_PAIR}|avalanche"),
+    "MATIC": _ci(rf"matic{_PAIR}|polygon"),
+    # "[LINK BÀI](...)": LINK trần là chữ "link". Chỉ nhận $/# , cặp, Chainlink.
+    "LINK": rf"[$#]LINK{_E}|{_B}LINK(?:USDT|USDC|FDUSD|BUSD|USD|/USDT|\s+USDT){_E}"
+    + "|"
+    + _ci("chainlink"),
+    "UNI": _cs(rf"UNI{_PAIR}") + "|" + _ci("uniswap"),
+    "ATOM": _cs(rf"ATOM{_PAIR}"),  # "Cosmos" quá mơ hồ để làm bí danh
+    "LTC": _ci(rf"ltc{_PAIR}|litecoin"),
+    # "tron" thường là "trong" gõ thiếu g → tên chain chỉ nhận TRON/Tron.
+    "TRX": _ci(rf"trx{_PAIR}") + "|" + _cs("TRON|Tron"),
+}
+if list(_COIN_PATTERNS) != CRYPTO_ENTITIES:
+    raise RuntimeError(
+        "_COIN_PATTERNS phải có đúng các coin, đúng thứ tự CRYPTO_ENTITIES"
+    )
+_COIN_REGEX = {coin: re.compile(p) for coin, p in _COIN_PATTERNS.items()}
+
+
 def extract_coins(text: str) -> list[str]:
-    """Extract token/coin symbols from message content."""
+    """
+    Coin được nhắc trong tin, theo thứ tự CRYPTO_ENTITIES, không trùng.
+
+    Khớp theo ranh giới từ + bí danh (Bitcoin → BTC, Ripple → XRP), xem
+    `_COIN_PATTERNS`. Trả về dạng NGẮN ("BTC"), quy ước ở data_pipeline/symbols.py.
+    """
     if not text:
         return []
-    text_upper = text.upper()
-    return [coin for coin in CRYPTO_ENTITIES if coin in text_upper]
+    return [coin for coin, rx in _COIN_REGEX.items() if rx.search(text)]
 
 
 # ---------------------------------------------------------------------------
