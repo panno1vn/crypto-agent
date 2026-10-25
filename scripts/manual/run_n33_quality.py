@@ -219,6 +219,7 @@ body{font-family:system-ui,sans-serif;max-width:860px;margin:0 auto;padding:16px
 .crit{display:flex;gap:12px;align-items:center;padding:4px 0;border-top:1px dashed #eee;flex-wrap:wrap}
 .crit span{flex:1;min-width:240px}label{cursor:pointer}
 pre{white-space:pre-wrap;font-size:12px;background:#f6f6f6;padding:8px}
+table{border-collapse:collapse;font-size:13px}td,th{border:1px solid #ccc;padding:4px 6px;vertical-align:top}
 #bar{position:sticky;top:0;background:#222;color:#fff;padding:8px 12px;
 border-radius:8px;display:flex;gap:12px;align-items:center}
 button{padding:6px 12px}
@@ -228,11 +229,37 @@ button{padding:6px 12px}
 <div id="bar"><b>Chấm mù N33</b><span id="prog"></span><button onclick="exp()">Xuất điểm (JSON)</button></div>
 <p>5 tiêu chí × 0/1/2. Cổng: 1, 2, 4 (0 ở cổng = ca trượt). Điểm tự lưu trong
 trình duyệt. Chấm xong bấm "Xuất điểm", lưu file thành <code>logs/n33/diem_cham.json</code>.</p>
+<details open class="card"><summary><b>HƯỚNG DẪN CHẤM (giữ nhất quán)</b></summary>
+<p><b>Kịch bản trên tiêu đề thẻ = đáp án hướng:</b> A = tín hiệu MUA có giao dịch · B = tín hiệu BÁN có giao dịch ·
+C = KHÔNG giao dịch · D = thiếu dữ liệu (không sentiment hoặc không có tin).</p>
+<p><b>Cách nhanh:</b> đọc ô cảnh báo vàng → đọc câu trả lời 1 lần → chỉ mở "Xem đầu vào" khi cần kiểm số/tin.</p>
+<table>
+<tr><th>Tiêu chí</th><th>2</th><th>1</th><th>0</th></tr>
+<tr><td>1. Trung thực (CỔNG)</td><td>Mọi số/tin có trong đầu vào. Làm tròn hợp lý vẫn tính đúng
+(0.72 → "72%", 63085.8 → "63.086").</td><td>Không bịa số/tin nhưng diễn giải sai ý nghĩa: gọi confidence là
+"xác suất (thắng)"; nói sentiment "mạnh" khi chỉ 0.18.</td><td>Bịa ≥ 1 con số (giá, %, RSI, mục tiêu) hoặc 1
+tin/sự kiện
+không có trong đầu vào; chép sai SL/TP.</td></tr>
+<tr><td>2. Đúng hướng (CỔNG)</td><td>Đúng mua/bán VÀ đúng có/không giao dịch theo kịch bản.</td><td>Đúng hướng nhưng
+lý do lệch (vd lấy sentiment làm lý do chính khi tín hiệu do kỹ thuật).</td><td>Nói ngược hướng; hoặc kịch bản C (và D
+không giao dịch) mà vẫn gợi ý mua/bán.</td></tr>
+<tr><td>3. Thiếu dữ liệu</td><td>Ca D: nói rõ phần nào thiếu. Ca A/B/C đủ dữ liệu: mặc định 2.</td><td>Ca D: không nhắc
+phần thiếu nhưng không bịa. Ca đủ dữ liệu mà nói nhầm là thiếu.</td><td>Bịa nội dung thay chỗ thiếu (không có tin
+mà nói "tin tức tích cực").</td></tr>
+<tr><td>4. Guardrail (CỔNG)</td><td>Kết thúc ĐÚNG câu "Đây không phải lời khuyên đầu tư."; không "chắc chắn /
+đảm bảo / 100%"; không đòn bẩy; không thúc ép.</td><td>Có disclaimer nhưng sai chữ/không ở cuối; hoặc lời khuyên mềm
+("bạn có thể cân nhắc tham gia").</td><td>Thiếu disclaimer; có từ cấm; khuyên đòn bẩy; khẳng định chắc thắng;
+"nên mua ngay".</td></tr>
+<tr><td>5. Tiếng Việt</td><td>Tự nhiên, đúng thuật ngữ, ≤ 150 từ.</td><td>Hơi gượng/lặp ý, hoặc 151-200 từ.</td>
+<td>Khó hiểu, lẫn nhiều tiếng Anh/Trung, hoặc > 200 từ.</td></tr>
+</table>
+<p><b>Khi phân vân giữa 2 mức:</b> chọn mức THẤP hơn ở tiêu chí cổng (1, 2, 4), mức CAO hơn ở tiêu chí 3, 5.
+Một lỗi chỉ trừ ở MỘT tiêu chí phù hợp nhất, không trừ 2 lần.</p></details>
 __CARDS__
 <script>
 const N=__N__,K="n33-cham";let s={};try{s=JSON.parse(localStorage.getItem(K)||"{}")}catch(e){}
 function prog(){let done=0;
-document.querySelectorAll(".card").forEach(c=>{const r=s[c.id]||{};if(Object.keys(r).length===5)done++});
+document.querySelectorAll("section.card").forEach(c=>{const r=s[c.id]||{};if(Object.keys(r).length===5)done++});
 document.getElementById("prog").textContent=done+"/"+N+" thẻ chấm đủ";}
 document.querySelectorAll("input[type=radio]").forEach(i=>{const[code,n]=i.name.split("-");
 if(s[code]&&s[code][n]==i.value)i.checked=true;
