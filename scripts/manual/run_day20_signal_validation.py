@@ -45,15 +45,13 @@ from nlp.signal_validation import (  # noqa: E402
     rolling_correlation,
     validate_sentiment_signal,
 )
+from rag.config import get_db_dsn  # noqa: E402
 
 logger = get_logger(__name__)
 
-DATABASE_URL = os.environ.get(
-    "DATABASE_URL_ASYNC",
-    f"postgresql+asyncpg://{os.environ['POSTGRES_USER']}:{os.environ['POSTGRES_PASSWORD']}"
-    f"@{os.environ.get('POSTGRES_HOST', 'localhost')}:5432/"
-    f"{os.environ.get('POSTGRES_DB', 'crypto_agent')}",
-)
+# 2026-10-25: bỏ default im lặng (POSTGRES_HOST→localhost, POSTGRES_DB→
+# crypto_agent) — dùng get_db_dsn() như mọi script khác, thiếu env là raise.
+DATABASE_URL = get_db_dsn().replace("postgresql://", "postgresql+asyncpg://", 1)
 _engine = create_async_engine(DATABASE_URL)
 _SessionLocal = async_sessionmaker(_engine, class_=AsyncSession, expire_on_commit=False)
 
@@ -71,6 +69,17 @@ EXPERIMENT_NAME = "signal_validation"  # TODO Pan: verify convention thật
 
 
 async def main() -> None:
+    uri = os.environ.get("MLFLOW_TRACKING_URI")
+    if not uri:
+        raise RuntimeError(
+            "Thiếu env MLFLOW_TRACKING_URI — không có thì ghi âm thầm ./mlruns"
+        )
+    mlflow.set_tracking_uri(uri)
+    # Store rỗng = MLflow chạy trên tmpfs (bug 2026-10-09, preflight_mlflow.py).
+    if mlflow.get_experiment_by_name("Crypto_Agent_Backtesting") is None:
+        raise RuntimeError(
+            "MLflow store rỗng — chạy scripts/manual/preflight_mlflow.py"
+        )
     mlflow.set_experiment(EXPERIMENT_NAME)
 
     async with get_session() as session:
