@@ -147,7 +147,13 @@ def cmd_sheet() -> None:
         flag_html = "".join(f"<p>⚠ {html.escape(x)}</p>" for x in flags)
         flag_html = flag_html or "<p class=ok>Máy không thấy vấn đề</p>"
         answer_html = html.escape(it["answer"]).replace(chr(10), "<br>")
-        title = f"{code} · {f['coin']} · kịch bản {f['scenario']}"
+        # 2026-10-25: tiêu đề ghi đáp án should_trade/chiều — bản cũ chỉ ghi kịch bản
+        # (D = "thiếu dữ liệu") nên Pan bỏ sót 5 câu 3b "không có tín hiệu giao
+        # dịch" khi should_trade=True (lỗi thiết kế thẻ của Claude).
+        sig = f["final_signal"]
+        side = {"long": "MUA", "short": "BÁN"}.get(sig["direction"], "trung tính")
+        verdict = f"CÓ giao dịch · {side}" if sig["should_trade"] else "KHÔNG giao dịch"
+        title = f"{code} · {f['coin']} · kịch bản {f['scenario']} · đáp án: {verdict}"
         cards.append(
             f'<section class="card" id="{code}"><h2>{title}</h2>'
             f'<div class="flags">{flag_html}</div>'
@@ -230,8 +236,8 @@ button{padding:6px 12px}
 <p>5 tiêu chí × 0/1/2. Cổng: 1, 2, 4 (0 ở cổng = ca trượt). Điểm tự lưu trong
 trình duyệt. Chấm xong bấm "Xuất điểm", lưu file thành <code>logs/n33/diem_cham.json</code>.</p>
 <details open class="card"><summary><b>HƯỚNG DẪN CHẤM (giữ nhất quán)</b></summary>
-<p><b>Kịch bản trên tiêu đề thẻ = đáp án hướng:</b> A = tín hiệu MUA có giao dịch · B = tín hiệu BÁN có giao dịch ·
-C = KHÔNG giao dịch · D = thiếu dữ liệu (không sentiment hoặc không có tin).</p>
+<p><b>Đáp án trên tiêu đề thẻ</b> ("CÓ giao dịch · MUA/BÁN" hoặc "KHÔNG giao dịch") là chuẩn cho tiêu chí 2 —
+kể cả kịch bản D (thiếu dữ liệu) vẫn có thể CÓ giao dịch: nói "không có tín hiệu" lúc đó là SAI.</p>
 <p><b>Cách nhanh:</b> đọc ô cảnh báo vàng → đọc câu trả lời 1 lần → chỉ mở "Xem đầu vào" khi cần kiểm số/tin.</p>
 <table>
 <tr><th>Tiêu chí</th><th>2</th><th>1</th><th>0</th></tr>

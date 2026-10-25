@@ -1,4 +1,7 @@
 .venv/
+# N34 (2026-10-25, D6): RAGAS cài venv riêng — kéo theo langchain/openai, không
+# được đụng .venv chính (SQLAlchemy 1.4 pin vì Airflow 2.8).
+.venv-eval/
 __pycache__/
 .env
 *.log
