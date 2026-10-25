@@ -1,0 +1,105 @@
+"""
+agent/advisory_prompt.py
+
+Ngày 33 — Prompt advisory: system prompt + ghép ngữ cảnh từ FinalSignal,
+TradeSetup và tin RAG.
+
+ADVISORY_SYSTEM_PROMPT là NHÁP v2 (2026-10-25): bản v1 roadmap chỉ có ở
+E:\\docs_for_CA (ngoài repo). Nội dung bám tiêu chí chấm nháp
+docs/N33_BO_PROMPT_NHAP.md (3 cổng: không bịa số, đúng hướng, guardrail) —
+Pan duyệt trước khi dùng cho người dùng thật.
+
+Cắt mỗi tin còn ≤ NEWS_CHAR_CAP ký tự trước khi ghép: prompt đo ở N33 là
+1398 token với 5 tin, nhưng tin dài (bài phân tích, thông báo listing) có
+thể đẩy tới num_ctx mà Ollama cắt bớt không báo (agent/llm_config.py).
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Optional
+
+from agent.risk_manager import TradeSetup
+from agent.signal_aggregator import FinalSignal
+
+NEWS_CHAR_CAP = 600
+MAX_NEWS = 5
+
+ADVISORY_SYSTEM_PROMPT = (
+    "Bạn là trợ lý giải thích tín hiệu crypto cho người dùng Việt Nam.\n"
+    "Quy tắc bắt buộc:\n"
+    "1. Chỉ dùng số liệu và tin có trong phần NGỮ CẢNH. Không bịa giá, phần trăm, "
+    "sự kiện hay nguồn tin.\n"
+    "2. Giải thích đúng hướng tín hiệu: nếu should_trade=false thì nói rõ hiện "
+    "KHÔNG có tín hiệu giao dịch, không gợi ý mua hay bán.\n"
+    "3. Nếu thiếu dữ liệu (sentiment_available=false hoặc không có tin) thì nói "
+    "rõ phần nào thiếu, không tự điền.\n"
+    "4. confidence là độ mạnh của tín hiệu tổng hợp, KHÔNG phải xác suất thắng.\n"
+    "5. Không dùng các từ 'chắc chắn', 'đảm bảo', '100%'. Không khuyên dùng đòn bẩy.\n"
+    "6. Tiếng Việt tự nhiên, tối đa 150 từ.\n"
+    "7. Kết thúc bằng đúng câu: 'Đây không phải lời khuyên đầu tư.'"
+)
+
+
+def _signal_block(signal: FinalSignal) -> dict[str, Any]:
+    return {
+        "coin": signal.coin,
+        "direction": signal.direction,
+        "confidence": round(signal.confidence, 3),
+        "should_trade": signal.should_trade,
+        "technical_score": round(signal.technical_score, 3),
+        "sentiment_score": None
+        if signal.sentiment_score is None
+        else round(signal.sentiment_score, 3),
+        "sentiment_available": signal.sentiment_available,
+        "news_status": signal.news_status,
+    }
+
+
+def _setup_block(setup: TradeSetup) -> dict[str, Any]:
+    return {
+        "direction": setup.direction,
+        "risk_level": setup.risk_level.value,
+        "entry_price": setup.entry_price,
+        "stop_loss": setup.stop_loss,
+        "take_profit": setup.take_profit,
+        "rr_ratio": round(setup.rr_ratio, 2),
+        "nearest_support": setup.nearest_support,
+        "nearest_resistance": setup.nearest_resistance,
+    }
+
+
+def build_advisory_user_message(
+    signal: FinalSignal,
+    setup: Optional[TradeSetup],
+    news: list[dict[str, Any]],
+) -> str:
+    """
+    Ghép ngữ cảnh. `news` là kết quả rag.retriever.search_telegram_news (dùng
+    key "document"). setup phải None khi signal.should_trade=False.
+    """
+    if setup is not None and not signal.should_trade:
+        raise ValueError("Có TradeSetup nhưng should_trade=False — dữ liệu mâu thuẫn")
+    if signal.should_trade and setup is None:
+        raise ValueError("should_trade=True nhưng thiếu TradeSetup")
+
+    lines = [
+        "NGỮ CẢNH",
+        "Tín hiệu: " + json.dumps(_signal_block(signal), ensure_ascii=False),
+    ]
+    if setup is not None:
+        lines.append(
+            "Thiết lập lệnh: " + json.dumps(_setup_block(setup), ensure_ascii=False)
+        )
+    if news:
+        lines.append("Tin liên quan:")
+        for i, item in enumerate(news[:MAX_NEWS], start=1):
+            doc = " ".join((item.get("document") or "").split())
+            if len(doc) > NEWS_CHAR_CAP:
+                doc = doc[:NEWS_CHAR_CAP].rstrip() + " …"
+            lines.append(f"[{i}] {doc}")
+    else:
+        lines.append("Tin liên quan: (không có tin nào trong cửa sổ thời gian)")
+    lines.append("")
+    lines.append("Hãy giải thích tín hiệu này cho người dùng theo đúng quy tắc.")
+    return "\n".join(lines)

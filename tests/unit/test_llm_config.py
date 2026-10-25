@@ -1,0 +1,167 @@
+"""
+tests/unit/test_llm_config.py
+
+agent/llm_config.py + agent/advisory_prompt.py, không cần Ollama.
+Phần gọi server thật: tests/integration/test_llm_ollama.py.
+"""
+
+import pytest
+
+from agent.advisory_prompt import (
+    ADVISORY_SYSTEM_PROMPT,
+    NEWS_CHAR_CAP,
+    build_advisory_user_message,
+)
+from agent.llm_config import (
+    ContextOverflowError,
+    LLMConfig,
+    LLMConfigError,
+    check_context,
+    load_llm_config,
+)
+from agent.risk_manager import RiskLevel, calculate_sl_tp
+from agent.signal_aggregator import FinalSignal, SignalWeights
+
+ENV = ("LLM_PROVIDER", "LLM_MODEL", "OLLAMA_BASE_URL")
+
+
+@pytest.fixture
+def clean_env(monkeypatch):
+    for name in ENV:
+        monkeypatch.delenv(name, raising=False)
+    return monkeypatch
+
+
+# ---------------------------------------------------------------------------
+# load_llm_config: env bắt buộc, không default
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("missing", ENV)
+def test_thieu_env_bat_buoc_thi_raise(clean_env, missing):
+    values = {
+        "LLM_PROVIDER": "ollama",
+        "LLM_MODEL": "qwen2.5:7b",
+        "OLLAMA_BASE_URL": "http://localhost:11434",
+    }
+    for name, value in values.items():
+        if name != missing:
+            clean_env.setenv(name, value)
+    with pytest.raises(LLMConfigError, match=missing):
+        load_llm_config()
+
+
+def test_env_rong_cung_tinh_la_thieu(clean_env):
+    clean_env.setenv("LLM_PROVIDER", "ollama")
+    clean_env.setenv("LLM_MODEL", "  ")
+    clean_env.setenv("OLLAMA_BASE_URL", "http://localhost:11434")
+    with pytest.raises(LLMConfigError, match="LLM_MODEL"):
+        load_llm_config()
+
+
+def test_bedrock_chua_lam_raise_ro_rang(clean_env):
+    clean_env.setenv("LLM_PROVIDER", "bedrock")
+    with pytest.raises(LLMConfigError, match="tuần 7"):
+        load_llm_config()
+
+
+def test_provider_la_raise(clean_env):
+    clean_env.setenv("LLM_PROVIDER", "openai")
+    with pytest.raises(LLMConfigError, match="không hỗ trợ"):
+        load_llm_config()
+
+
+def test_cau_hinh_hop_le(clean_env):
+    clean_env.setenv("LLM_PROVIDER", "Ollama")
+    clean_env.setenv("LLM_MODEL", "qwen2.5:7b")
+    clean_env.setenv("OLLAMA_BASE_URL", "http://localhost:11434/")
+    cfg = load_llm_config()
+    assert (cfg.provider, cfg.model, cfg.base_url) == (
+        "ollama",
+        "qwen2.5:7b",
+        "http://localhost:11434",
+    )
+    assert cfg.keep_alive == "1h"  # mặc định Ollama 5 phút → nạp lại mỗi giờ
+
+
+# ---------------------------------------------------------------------------
+# check_context: Ollama cắt prompt vượt num_ctx mà không báo
+# ---------------------------------------------------------------------------
+CFG = LLMConfig(
+    provider="ollama", model="m", base_url="http://x", num_ctx=4096, num_predict=300
+)
+
+
+def test_prompt_n33_khong_tran():
+    check_context(1398, CFG)  # prompt thật đo ở N33
+
+
+def test_prompt_cham_nguong_thi_raise():
+    with pytest.raises(ContextOverflowError):
+        check_context(4096 - 300, CFG)
+
+
+# ---------------------------------------------------------------------------
+# build_advisory_user_message
+# ---------------------------------------------------------------------------
+def _signal(should_trade: bool, sentiment_available: bool = True) -> FinalSignal:
+    return FinalSignal(
+        coin="BTCUSDT",
+        direction="long" if should_trade else "neutral",
+        confidence=0.72 if should_trade else 0.3,
+        should_trade=should_trade,
+        technical_score=0.81,
+        sentiment_score=0.18 if sentiment_available else None,
+        news_score=None,
+        sentiment_available=sentiment_available,
+        news_status="neutral",
+        weights_used=SignalWeights(technical=0.85, sentiment=0.15, news=0.0),
+        reasoning="test",
+    )
+
+
+def _setup():
+    return calculate_sl_tp(
+        entry_price=80863.0,
+        direction="long",
+        atr=900.0,
+        risk_level=RiskLevel.MEDIUM,
+        support_levels=[79000.0],
+        resistance_levels=[86000.0],
+        account_balance=1000.0,
+    )
+
+
+def test_tin_dai_bi_cat():
+    news = [{"document": "x" * 5000}]
+    msg = build_advisory_user_message(_signal(True), _setup(), news)
+    line = next(ln for ln in msg.splitlines() if ln.startswith("[1] "))
+    assert len(line) <= len("[1] ") + NEWS_CHAR_CAP + 2
+
+
+def test_khong_co_tin_thi_noi_ro():
+    msg = build_advisory_user_message(
+        _signal(True, sentiment_available=False), _setup(), []
+    )
+    assert "không có tin" in msg
+    assert '"sentiment_available": false' in msg
+
+
+def test_khong_giao_dich_thi_khong_co_thiet_lap_lenh():
+    msg = build_advisory_user_message(_signal(False), None, [{"document": "tin"}])
+    assert "Thiết lập lệnh" not in msg
+    assert '"should_trade": false' in msg
+
+
+def test_du_lieu_mau_thuan_thi_raise():
+    with pytest.raises(ValueError):
+        build_advisory_user_message(_signal(False), _setup(), [])
+    with pytest.raises(ValueError):
+        build_advisory_user_message(_signal(True), None, [])
+
+
+def test_system_prompt_co_guardrail():
+    for phrase in (
+        "Đây không phải lời khuyên đầu tư.",
+        "KHÔNG phải xác suất",
+        "đòn bẩy",
+    ):
+        assert phrase in ADVISORY_SYSTEM_PROMPT
