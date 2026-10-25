@@ -334,3 +334,40 @@ async def test_search_telegram_news_loi_khong_lam_sap_ham(mock_session):
     assert result.status == "confirmed"
     assert result.sentiment_score == 0.5
     assert result.key_news == []
+
+
+# ---------------------------------------------------------------------------
+# as_of (N33, 2026-10-25): dựng ca chấm/eval tại 1 mốc quá khứ, tái lập được
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_as_of_truyen_xuong_ca_sentiment_lan_retriever(mock_session):
+    from datetime import datetime, timezone
+
+    as_of = datetime(2026, 9, 15, 12, 0)  # naive UTC theo quy ước repo
+    mock_aggregate = AsyncMock(return_value=_make_summary("BTC", 0.5, 10))
+    with patch(
+        "rag.news_confirmation.aggregate_coin_sentiment", new=mock_aggregate
+    ), patch(
+        "rag.news_confirmation.search_telegram_news", return_value=[]
+    ) as mock_search:
+        await correlate_news_with_technical(
+            mock_session, "BTC", _make_signal("BTC", "long"), as_of=as_of
+        )
+    assert mock_aggregate.call_args.kwargs["as_of"] == as_of
+    expected_ts = as_of.replace(tzinfo=timezone.utc).timestamp()
+    assert mock_search.call_args.kwargs["as_of_ts"] == expected_ts
+
+
+@pytest.mark.asyncio
+async def test_khong_as_of_thi_giu_hanh_vi_cu(mock_session):
+    mock_aggregate = AsyncMock(return_value=_make_summary("BTC", 0.5, 10))
+    with patch(
+        "rag.news_confirmation.aggregate_coin_sentiment", new=mock_aggregate
+    ), patch(
+        "rag.news_confirmation.search_telegram_news", return_value=[]
+    ) as mock_search:
+        await correlate_news_with_technical(
+            mock_session, "BTC", _make_signal("BTC", "long")
+        )
+    assert mock_aggregate.call_args.kwargs["as_of"] is None
+    assert mock_search.call_args.kwargs["as_of_ts"] is None

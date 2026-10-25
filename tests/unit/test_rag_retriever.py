@@ -136,6 +136,16 @@ def test_build_where_quote_asset_raise():
         _build_where(coin="USDT", hours_ago=None, require_coin_mentioned=False)
 
 
+def test_build_where_as_of_co_ca_chan_duoi_lan_chan_tren():
+    # Mốc quá khứ: thiếu chặn trên thì cửa sổ phình tới tin mới nhất (bài học N27).
+    as_of = 1_790_000_000.0
+    where = _build_where(
+        coin=None, hours_ago=24, require_coin_mentioned=False, as_of_ts=as_of
+    )
+    assert {"created_ts": {"$gte": int(as_of - 24 * 3600)}} in where["$and"]
+    assert {"created_ts": {"$lte": int(as_of)}} in where["$and"]
+
+
 def test_build_where_multiple_conditions_uses_and():
     where = _build_where(coin="BTC", hours_ago=24, require_coin_mentioned=False)
     assert "$and" in where

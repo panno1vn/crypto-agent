@@ -42,13 +42,24 @@ def _build_where(
     coin: Optional[str],
     hours_ago: Optional[float],
     require_coin_mentioned: bool,
+    as_of_ts: Optional[float] = None,
 ) -> Optional[dict[str, Any]]:
-    """Dựng where clause hợp lệ với Chroma >= 1.5. Trả None nếu không có điều kiện."""
+    """
+    Dựng where clause hợp lệ với Chroma >= 1.5. Trả None nếu không có điều kiện.
+
+    as_of_ts (epoch UTC, N33): mốc coi là "bây giờ" — để dựng ca chấm/eval tại 1
+    thời điểm quá khứ, tái lập được (eval N26 neo time.time() nên mỗi lần chạy
+    đo một tập khác). Có as_of thì PHẢI chặn trên: thiếu thì cửa sổ phình tới
+    tin mới nhất (cùng bài học as_of của aggregate_coin_sentiment, N27).
+    """
     clauses: list[dict[str, Any]] = []
+    ref_ts = time.time() if as_of_ts is None else as_of_ts
 
     if hours_ago is not None:
-        cutoff_ts = int(time.time() - hours_ago * 3600)
+        cutoff_ts = int(ref_ts - hours_ago * 3600)
         clauses.append({"created_ts": {"$gte": cutoff_ts}})
+    if as_of_ts is not None:
+        clauses.append({"created_ts": {"$lte": int(as_of_ts)}})
 
     if coin:
         # Nợ #12: "BTCUSDT".upper() không khớp coins ["BTC"] → rỗng im lặng.
@@ -73,6 +84,7 @@ def search_telegram_news(
     candidate_pool: int = RETRIEVAL_CANDIDATE_POOL,
     require_coin_mentioned: bool = False,
     rerank: bool = True,
+    as_of_ts: Optional[float] = None,
 ) -> list[dict[str, Any]]:
     """
     Truy hồi tin nhắn Telegram liên quan tới query, có lọc metadata và
@@ -90,6 +102,8 @@ def search_telegram_news(
         require_coin_mentioned: True = chỉ lấy tin có coins_count > 0.
         rerank: False = bỏ qua Cross-Encoder, trả thẳng kết quả vector
                 search. Dùng để so sánh A/B ở RAGAS Ngày 26.
+        as_of_ts: Epoch UTC coi là "bây giờ" (mặc định time.time()). Có giá
+                  trị thì thêm chặn trên created_ts <= as_of_ts.
 
     Returns:
         List dict: msg_id, document, metadata, distance, rerank_score
@@ -102,7 +116,7 @@ def search_telegram_news(
     if candidate_pool < top_k:
         raise ValueError(f"candidate_pool ({candidate_pool}) phải >= top_k ({top_k})")
 
-    where = _build_where(coin, hours_ago, require_coin_mentioned)
+    where = _build_where(coin, hours_ago, require_coin_mentioned, as_of_ts=as_of_ts)
 
     collection = get_collection()
     embedder = get_embedder()

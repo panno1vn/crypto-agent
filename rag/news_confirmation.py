@@ -62,6 +62,7 @@ QUYẾT ĐỊNH KIẾN TRÚC khác với pseudocode roadmap v1/v2 — lý do:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -164,6 +165,7 @@ async def correlate_news_with_technical(
     confirm_boost: float = NEWS_CONFIRMATION_CONFIRM_BOOST,
     conflict_penalty: float = NEWS_CONFIRMATION_CONFLICT_PENALTY,
     min_message_count: int = NEWS_CONFIRMATION_MIN_MESSAGE_COUNT,
+    as_of: Optional[datetime] = None,
 ) -> NewsConfirmation:
     """
     Đối chiếu sentiment tin tức Telegram gần đây với hướng tín hiệu kỹ
@@ -187,6 +189,9 @@ async def correlate_news_with_technical(
             confirmed/conflicted. Dưới ngưỡng này → status='no_data'
             dù message_count > 0. Mặc định 1 (không lọc gì thêm so với
             hành vi ban đầu) — N32 ablation sẽ tinh chỉnh.
+        as_of: (N33) Mốc naive UTC coi là "bây giờ" cho CẢ sentiment lẫn
+            key_news. None = bây giờ (hành vi cũ). Dùng để dựng ca chấm/eval
+            tại mốc quá khứ, tái lập được.
 
     Returns:
         NewsConfirmation. status='no_data' khi không có tin nào có
@@ -212,6 +217,7 @@ async def correlate_news_with_technical(
         session,
         coin=coin_base,
         window_hours=window_hours,
+        as_of=as_of,
     )
 
     if sentiment_summary.message_count == 0:
@@ -264,6 +270,9 @@ async def correlate_news_with_technical(
             hours_ago=window_hours,
             require_coin_mentioned=True,
             top_k=NEWS_CONFIRMATION_KEY_NEWS_COUNT,
+            as_of_ts=None
+            if as_of is None
+            else as_of.replace(tzinfo=timezone.utc).timestamp(),
         )
     except Exception:
         logger.warning(
