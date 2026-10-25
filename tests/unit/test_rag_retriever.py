@@ -7,6 +7,7 @@ from typing import Any
 import chromadb
 import pytest
 
+from data_pipeline.symbols import SymbolError
 from rag.retriever import _build_where, search_telegram_news
 
 
@@ -121,6 +122,18 @@ def test_build_where_only_hours_ago():
 def test_build_where_only_coin_uppercases():
     where = _build_where(coin="eth", hours_ago=None, require_coin_mentioned=False)
     assert where == {"coins": {"$contains": "ETH"}}
+
+
+def test_build_where_dang_cap_binance_ve_dang_ngan():
+    # Nợ #12: lọc bằng .upper() thì "BTCUSDT" không khớp coins ["BTC"] → rỗng
+    # im lặng. Phải qua to_base_symbol (quy ước data_pipeline/symbols.py).
+    where = _build_where(coin="BTCUSDT", hours_ago=None, require_coin_mentioned=False)
+    assert where == {"coins": {"$contains": "BTC"}}
+
+
+def test_build_where_quote_asset_raise():
+    with pytest.raises(SymbolError):
+        _build_where(coin="USDT", hours_ago=None, require_coin_mentioned=False)
 
 
 def test_build_where_multiple_conditions_uses_and():

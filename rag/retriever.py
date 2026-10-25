@@ -29,6 +29,7 @@ import time
 from typing import Any, Optional
 
 from data_pipeline.logger import get_logger
+from data_pipeline.symbols import to_base_symbol
 from rag.config import RETRIEVAL_CANDIDATE_POOL, RETRIEVAL_TOP_K
 from rag.embedder import get_embedder
 from rag.reranker import get_reranker
@@ -50,7 +51,9 @@ def _build_where(
         clauses.append({"created_ts": {"$gte": cutoff_ts}})
 
     if coin:
-        clauses.append({"coins": {"$contains": coin.upper()}})
+        # Nợ #12: "BTCUSDT".upper() không khớp coins ["BTC"] → rỗng im lặng.
+        # to_base_symbol nhận cả dạng ngắn lẫn dạng cặp, raise khi vô nghĩa.
+        clauses.append({"coins": {"$contains": to_base_symbol(coin)}})
 
     if require_coin_mentioned:
         clauses.append({"coins_count": {"$gt": 0}})
@@ -77,7 +80,8 @@ def search_telegram_news(
 
     Args:
         query: Câu hỏi tiếng Việt hoặc tiếng Anh.
-        coin: Mã coin viết hoa (VD "BTC"). None = không lọc theo coin.
+        coin: Mã coin, dạng ngắn ("BTC", "btc") hoặc cặp ("BTCUSDT") — chuẩn
+            hóa qua to_base_symbol. None = không lọc theo coin.
         hours_ago: Chỉ lấy tin trong N giờ gần nhất. None = không lọc
                    thời gian.
         top_k: Số kết quả cuối cùng trả về.
