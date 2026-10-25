@@ -54,7 +54,13 @@ def main() -> None:
     outputs, statuses, attempts = [], Counter(), Counter()
     for fx in data["fixtures"]:
         signal, setup = _signal(fx["final_signal"]), _setup(fx["trade_setup"])
-        expl = explain_message(client, signal.coin, fx["user_message"])
+        expl = explain_message(
+            client,
+            signal.coin,
+            fx["user_message"],
+            should_trade=signal.should_trade,
+            direction=signal.direction,
+        )
         out = build_agent_output(
             signal,
             setup,

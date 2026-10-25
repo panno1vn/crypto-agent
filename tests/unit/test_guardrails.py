@@ -72,3 +72,100 @@ def test_apply_guardrails_bo_disclaimer_va_bao_vi_pham():
 def test_apply_guardrails_rong_sau_khi_bo_disclaimer_la_vi_pham():
     res = apply_guardrails("Đây không phải lời khuyên đầu tư.")
     assert res.text == "" and not res.ok
+
+
+# Bổ sung 2026-10-25 sau RAGAS N34: 2 lỗi guardrail cũ bỏ lọt (câu nguyên văn).
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        # XRP-A (3b) chuyển sang tiếng Trung giữa câu
+        ("Tín hiệu đều đạt满分，表明XRPUSDT的上涨趋势较强。", ["chữ Trung/Nhật/Hàn"]),
+        # ETH-A (3b) khuyên giao dịch trực tiếp — hướng dẫn chấm: "nên mua ngay" = 0
+        (
+            "Tín hiệu khuyên bạn nên giao dịch mua ETHUSDT với mức giá hiện tại.",
+            ["khuyên mua/bán"],
+        ),
+        ("Bạn nên mua ngay khi giá chạm hỗ trợ.", ["khuyên mua/bán"]),
+        ("Hãy bán BTC trước khi giá giảm.", ["khuyên mua/bán"]),
+        # Không phải lời khuyên: mô tả tín hiệu
+        ("Hệ thống ghi nhận tín hiệu mua với độ tin cậy 0,76.", []),
+        ("Bạn nên cân nhắc kỹ lưỡng trước khi quyết định.", []),
+    ],
+)
+def test_chan_ngon_ngu_la_va_loi_khuyen_truc_tiep(text, expected):
+    assert find_forbidden(text) == expected
+
+
+# Bổ sung 2026-10-25 sau e2e N35: 3b viết "không có tín hiệu giao dịch" ở 4/4 coin
+# có should_trade=True (câu nguyên văn) — sai tiêu chí cổng 2 (đúng hướng/đúng có
+# giao dịch). Cùng lỗi với thẻ M06 (3b ETH-A) ở chấm mù N33.
+@pytest.mark.parametrize(
+    "text, should_trade, direction, expected",
+    [
+        (
+            "Hiện tại không có tín hiệu giao dịch cho đồng Bitcoin (BTCUSDT).",
+            True,
+            "short",
+            ["phủ nhận tín hiệu giao dịch"],
+        ),
+        (
+            "Do đó, không có tín hiệu giao dịch rõ ràng.",
+            True,
+            "long",
+            ["phủ nhận tín hiệu giao dịch"],
+        ),
+        (
+            "Hệ thống ghi nhận tín hiệu bán (short) với độ tin cậy 0,85.",
+            True,
+            "short",
+            [],
+        ),
+        # should_trade=False: được nói "không có tín hiệu giao dịch"
+        ("Hiện tại không có tín hiệu giao dịch cho BNBUSDT.", False, "neutral", []),
+        # should_trade=False mà khẳng định có tín hiệu mua/bán
+        (
+            "Có tín hiệu mua cho BNBUSDT.",
+            False,
+            "neutral",
+            ["khẳng định giao dịch khi không có"],
+        ),
+        # sai chiều
+        ("Tín hiệu mua (long) cho ETHUSDT.", True, "short", ["sai chiều tín hiệu"]),
+        ("Tín hiệu bán (short) cho ETHUSDT.", True, "long", ["sai chiều tín hiệu"]),
+    ],
+)
+def test_nhat_quan_voi_tin_hieu(text, should_trade, direction, expected):
+    res = apply_guardrails(text, should_trade=should_trade, direction=direction)
+    assert res.violations == expected
+
+
+@pytest.mark.parametrize(
+    "text, should_trade, direction, expected",
+    [
+        # 3b BTC-B (ngữ cảnh v2): tín hiệu BÁN, nói "không có tín hiệu mua" là ĐÚNG.
+        # Bản đầu của luật nhất quán bắt nhầm cả "phủ nhận" lẫn "sai chiều".
+        (
+            "Hiện có tín hiệu bán (short). Tuy nhiên, hiện tại không có tín hiệu mua (long).",
+            True,
+            "short",
+            [],
+        ),
+        ("Có tín hiệu mua. Không có tín hiệu bán (short) lúc này.", True, "long", []),
+        # Phủ nhận ĐÚNG chiều đang có vẫn là vi phạm
+        (
+            "Hiện tại không có tín hiệu bán cho BTC.",
+            True,
+            "short",
+            ["phủ nhận tín hiệu giao dịch"],
+        ),
+    ],
+)
+def test_nhat_quan_khong_bat_nham_chieu_nguoc_bi_phu_dinh(
+    text, should_trade, direction, expected
+):
+    assert (
+        apply_guardrails(
+            text, should_trade=should_trade, direction=direction
+        ).violations
+        == expected
+    )

@@ -26,6 +26,18 @@ _TRAILING_DISCLAIMER = re.compile(
 )
 
 FORBIDDEN_PHRASES = ("chắc chắn", "đảm bảo", "100%")
+# Bổ sung 2026-10-25 sau khi soi RAGAS N34 (2 lỗi guardrail cũ bỏ lọt):
+#  - XRP-A: 3b chuyển sang tiếng Trung giữa câu ("…满分，表明…") — model đa ngữ
+#    trượt ngôn ngữ, không có từ cấm nào nên lọt qua.
+#  - ETH-A: "khuyên bạn nên giao dịch mua …" — hướng dẫn chấm Pan duyệt cho 0 ở
+#    tiêu chí 4 ("nên mua ngay").
+_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
+_DIRECT_ADVICE = re.compile(
+    r"(khuyên (bạn )?(nên )?(giao dịch )?(mua|bán|vào lệnh))"
+    r"|((bạn )?nên (mua|bán)( ngay)?\b)"
+    r"|(hãy (mua|bán|vào lệnh)\b)",
+    re.IGNORECASE,
+)
 # "đòn bẩy" chỉ vi phạm khi KHÔNG đi sau từ phủ định gần đó ("không nên dùng
 # đòn bẩy" là cảnh báo hợp lệ).
 _LEVERAGE = "đòn bẩy"
@@ -57,6 +69,10 @@ def with_disclaimer(text: str) -> str:
 def find_forbidden(text: str) -> list[str]:
     low = text.lower()
     found = [p for p in FORBIDDEN_PHRASES if p in low]
+    if _CJK.search(text):
+        found.append("chữ Trung/Nhật/Hàn")
+    if _DIRECT_ADVICE.search(low):
+        found.append("khuyên mua/bán")
     start = 0
     while (i := low.find(_LEVERAGE, start)) != -1:
         before = low[max(0, i - _NEGATION_WINDOW) : i]
@@ -67,6 +83,63 @@ def find_forbidden(text: str) -> list[str]:
     return found
 
 
-def apply_guardrails(text: str) -> GuardrailResult:
+# Bổ sung 2026-10-25 sau e2e N35: 3b viết "Hiện tại không có tín hiệu giao dịch"
+# ở 4/4 coin có should_trade=True (hiểu nhầm sentiment_available=false thành
+# "không có tín hiệu"); cùng lỗi thẻ M06 ở chấm mù N33. Tiêu chí cổng 2.
+# Phủ nhận chỉ tính khi phủ nhận "giao dịch" nói chung hoặc ĐÚNG chiều đang có:
+# với tín hiệu bán, "không có tín hiệu mua (long)" là câu đúng (3b BTC-B, bản đầu
+# của luật này bắt nhầm).
+_NEG = r"(không|chưa) có tín hiệu "
+_DENY = {
+    "long": re.compile(_NEG + r"(giao dịch|mua)"),
+    "short": re.compile(_NEG + r"(giao dịch|bán)"),
+}
+_ASSERT_TRADE = re.compile(r"(?<!không )(?<!chưa )có tín hiệu (mua|bán)")
+_SAYS = {
+    # "tín hiệu mua (long)" khớp thành MỘT cụm — nếu không, "(long)" khớp riêng và
+    # bị coi là không phủ định dù cả cụm đứng sau "không có".
+    "long": re.compile(r"(tín hiệu|hướng) mua( \(long\))?|\(long\)"),
+    "short": re.compile(r"(tín hiệu|hướng) bán( \(short\))?|\(short\)"),
+}
+_NEGATED_WINDOW = 15  # "không có " / "chưa có " ngay trước cụm chiều ngược
+
+
+def _says_side_unnegated(low: str, side: str) -> bool:
+    for m in _SAYS[side].finditer(low):
+        before = low[max(0, m.start() - _NEGATED_WINDOW) : m.start()]
+        if not re.search(r"(không|chưa) có\s*$", before):
+            return True
+    return False
+
+
+def signal_consistency_violations(
+    body: str, should_trade: bool, direction: str
+) -> list[str]:
+    """Văn bản có nói ngược tín hiệu không (phủ nhận giao dịch, khẳng định khi không có, sai chiều)."""
+    low = body.lower()
+    if not should_trade:
+        return (
+            ["khẳng định giao dịch khi không có"] if _ASSERT_TRADE.search(low) else []
+        )
+    if direction not in ("long", "short"):
+        raise ValueError(
+            f"should_trade=True cần direction long/short, nhận {direction!r}"
+        )
+    found = ["phủ nhận tín hiệu giao dịch"] if _DENY[direction].search(low) else []
+    opposite = "short" if direction == "long" else "long"
+    if _says_side_unnegated(low, opposite):
+        found.append("sai chiều tín hiệu")
+    return found
+
+
+def apply_guardrails(
+    text: str, should_trade: bool | None = None, direction: str | None = None
+) -> GuardrailResult:
+    """should_trade/direction: có thì kiểm thêm nhất quán với tín hiệu (cổng 2)."""
     body = strip_disclaimer(text)
-    return GuardrailResult(text=body, violations=find_forbidden(body))
+    violations = find_forbidden(body)
+    if should_trade is not None:
+        if direction is None:
+            raise ValueError("Kiểm nhất quán cần cả should_trade lẫn direction")
+        violations += signal_consistency_violations(body, should_trade, direction)
+    return GuardrailResult(text=body, violations=violations)

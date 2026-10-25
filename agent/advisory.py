@@ -61,16 +61,30 @@ def explain_signal(
 ) -> ExplanationResult:
     """Ghép ngữ cảnh từ tín hiệu + tin rồi sinh giải thích (đường chạy thật)."""
     user = build_advisory_user_message(signal, setup, news)
-    return explain_message(client, signal.coin, user, max_attempts=max_attempts)
+    return explain_message(
+        client,
+        signal.coin,
+        user,
+        should_trade=signal.should_trade,
+        direction=signal.direction,
+        max_attempts=max_attempts,
+    )
 
 
 def explain_message(
-    client: Any, coin: str, user: str, max_attempts: int = 2
+    client: Any,
+    coin: str,
+    user: str,
+    *,
+    should_trade: bool,
+    direction: str,
+    max_attempts: int = 2,
 ) -> ExplanationResult:
     """
     Lõi: sinh giải thích từ message ĐÃ GHÉP. Tách riêng để chạy lại đúng 20 ca
     chấm N33 (logs/n33/fixtures.json lưu message do build_advisory_user_message
-    ghép) mà không cần Chroma.
+    ghép) mà không cần Chroma. should_trade/direction bắt buộc: guardrail kiểm
+    văn bản không nói ngược tín hiệu (e2e N35: 4/4 "không có tín hiệu giao dịch").
     """
     if max_attempts < 1:
         raise ValueError(f"max_attempts phải >= 1: {max_attempts}")
@@ -90,7 +104,7 @@ def explain_message(
             return ExplanationResult(
                 "llm_error", None, model, attempt, error=f"{type(e).__name__}: {e}"
             )
-        g = apply_guardrails(res.text)
+        g = apply_guardrails(res.text, should_trade=should_trade, direction=direction)
         if g.ok:
             return ExplanationResult("ok", g.text, model, attempt)
         violations = g.violations or ["rỗng sau khi bỏ disclaimer"]

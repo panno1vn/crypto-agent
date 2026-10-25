@@ -157,6 +157,21 @@ def test_schema_tu_choi_message_thieu_disclaimer():
         AgentOutput(**{**good.model_dump(), "message": "Có tín hiệu mua."})
 
 
+def test_schema_tu_choi_message_noi_nguoc_tin_hieu():
+    good = _build()  # long, should_trade
+    bad = "Hiện tại không có tín hiệu giao dịch.\n\n" + DISCLAIMER
+    with pytest.raises(ValidationError):
+        AgentOutput(**{**good.model_dump(), "message": bad})
+
+
+def test_explain_noi_nguoc_tin_hieu_thi_sinh_lai():
+    c = StubClient(
+        ["Hiện tại không có tín hiệu giao dịch.", "Có tín hiệu mua cho BTC."]
+    )
+    r = explain_signal(c, _signal(), _setup(), [], max_attempts=2)
+    assert r.status == "ok" and r.attempts == 2
+
+
 def test_schema_tu_choi_confidence_vuot_tran():
     good = _build()
     with pytest.raises(ValidationError):
@@ -164,6 +179,8 @@ def test_schema_tu_choi_confidence_vuot_tran():
 
 
 def test_short_tp_duoi_entry_duoi_sl():
-    out = _build(signal=_signal(direction="short"))
+    # Câu mẫu phải khớp chiều: "Có tín hiệu mua." cho tín hiệu bán giờ bị guardrail
+    # nhất quán chặn (đúng) — dữ liệu test cũ sai.
+    out = _build(signal=_signal(direction="short"), answers=("Có tín hiệu bán.",))
     t = out.trade
     assert t.take_profit < t.entry_price < t.stop_loss

@@ -13,6 +13,7 @@ Bất biến được validate (thiếu/sai là raise, không sửa hộ):
   - long: SL < entry < TP; short: TP < entry < SL; mọi giá > 0
   - 0 ≤ confidence ≤ CONFIDENCE_CAP
   - message kết thúc đúng 1 câu DISCLAIMER; status khác "ok" ⇒ message dự phòng
+  - status "ok" ⇒ không có từ cấm, không nói ngược tín hiệu
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from agent.advisory import FALLBACK_MESSAGE, ExplanationResult, ExplanationStatu
 from agent.guardrails import (
     DISCLAIMER,
     find_forbidden,
+    signal_consistency_violations,
     strip_disclaimer,
     with_disclaimer,
 )
@@ -90,6 +92,9 @@ class AgentOutput(BaseModel):
         if self.explanation_status == "ok":
             if not body or find_forbidden(body):
                 raise ValueError("status ok nhưng message rỗng hoặc có từ cấm")
+            bad = signal_consistency_violations(body, self.should_trade, self.direction)
+            if bad:
+                raise ValueError(f"message nói ngược tín hiệu: {bad}")
         elif body != FALLBACK_MESSAGE:
             raise ValueError("status khác ok phải dùng message dự phòng")
         return self
