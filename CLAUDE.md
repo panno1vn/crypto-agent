@@ -4,7 +4,7 @@ Hệ thống crypto market intelligence: Telegram (13 kênh vi/en) + Binance OHL
 
 Chủ dự án: **Pan**, sinh viên IT, xây dự án này để luyện kỹ năng AI Engineer và làm portfolio. Dự án đi theo roadmap 70 ngày (`crypto_agent_roadmap_v2.md` ở gốc repo).
 
-**Mục tiêu (đổi 2026-10-25, phần "v3" đầu roadmap):** hệ thống chạy 24/7 cho **người dùng thật** (closed beta, miễn phí, không giữ tiền, không auto-trade cho người dùng), ghi kết quả vận hành 1-2 tháng làm bằng chứng cho nhà tuyển dụng. Hệ quả cho mọi quyết định kỹ thuật: go-live sớm (~2026-11-16) trên AWS; `signal_log` append-only; endpoint ngoài (LLM, DB, Chroma) đọc từ env bắt buộc; đóng băng chiến lược trong lúc ghi kết quả, đổi chiến lược thì tăng version.
+**Mục tiêu (đổi 2026-10-25, phần "v3" đầu roadmap):** hệ thống chạy 24/7 cho **người dùng thật** (closed beta, miễn phí, không giữ tiền, không auto-trade cho người dùng), ghi kết quả vận hành 3 tháng làm bằng chứng cho nhà tuyển dụng. Hệ quả cho mọi quyết định kỹ thuật: go-live 2026-12-01 → 2027-02-28 (mùa tuyển dụng) trên AWS paid plan, `t4g.large` (ARM 8 GB; nâng `r7g.large` nếu đo không đủ), LLM theo token qua Bedrock (server không tự host LLM; `qwen2.5:7b` local chỉ để phát triển) — Pan chốt 2026-10-25; `signal_log` append-only; endpoint ngoài (LLM, DB, Chroma) đọc từ env bắt buộc; đóng băng chiến lược trong lúc ghi kết quả, đổi chiến lược thì tăng version.
 
 **Trước khi làm bất cứ việc gì: đọc `docs/context/00_README.md`**, rồi đọc file liên quan đến task. Bộ `docs/context/` là bản tổng hợp toàn bộ context từ các phiên làm việc trước. Nhật ký từng ngày nằm ở `docs/GHI_CHU_NGAY*.md`.
 
