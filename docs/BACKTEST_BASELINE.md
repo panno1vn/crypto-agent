@@ -1,6 +1,22 @@
 
 # Backtest Baseline — Ngày 13 (Confluence thật, không còn mock)
 
+> **Cập nhật 2026-10-26 — số baseline bên dưới (−6.08 %) KHÔNG còn dùng được.** Phát hiện 2 lỗi
+> làm sai mọi backtest trước ngày này: (1) sync OHLCV ghi nến đang chạy rồi đóng băng
+> (1.218 nến lệch Binance, đã sửa dữ liệu); (2) `as_of` lọc `open_time <= as_of` nên
+> backtest thấy nến 1d/4h CHƯA ĐÓNG (look-ahead). Chạy lại cùng hàm, cùng tham số, cùng
+> cửa sổ cố định, chỉ nến đã đóng — MLflow `Crypto_Agent_Backtesting` run
+> `e992bec991fc4d0dbcc56a36a44f5318` (`Baseline_90days_Fixed_ClosedCandles_20261026`):
+>
+> | Win Rate | Sharpe | Max DD | Profit Factor | Trades | Total Return |
+> |---|---|---|---|---|---|
+> | 38.89 % | 0.02 | 8.99 % | 0.99 | 18 | −0.18 % |
+>
+> KHÔNG so trực tiếp với −6.08 %: cửa sổ giờ có 2.093 nến (dữ liệu hiện bắt đầu
+> 2026-04-15) thay vì 2.152, và cảnh báo bên dưới cho thấy lệch 1 nến đủ lật dấu
+> kết quả. Vẫn là MỘT điểm dữ liệu, 18 lệnh, long-only, BTC. Số có ý nghĩa hơn: ablation
+> 2 chiều 5 coin (`docs/WEEK5.md` §3.1) — chiến lược thua buy & hold ở cả 2 cửa sổ.
+
 ## Trạng thái: Baseline thật đầu tiên — CẦN ĐỌC PHẦN CẢNH BÁO TRƯỚC KHI DÙNG SỐ LIỆU
 
 Đây là lần đầu tiên `backtest_confluence_signal()` chạy với signal THẬT
