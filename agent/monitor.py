@@ -1,0 +1,285 @@
+"""
+agent/monitor.py
+
+Giám sát độ tươi / toàn vẹn (docs/MVP_DESIGN.md §3.7). Mỗi check trả
+CheckResult; run_checks lưu trạng thái vào monitor_state và CHỈ trả các check
+vừa ĐỔI trạng thái (xanh → đỏ, đỏ → xanh) để cảnh báo không lặp mỗi 15 phút.
+
+Ngưỡng là đề xuất ban đầu — chỉnh sau đợt chạy 48 giờ (đo trước khi chốt).
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional
+
+from sqlalchemy import and_, func, select, text
+
+from data_pipeline.logger import get_logger
+from data_pipeline.models import (
+    Advisory,
+    LedgerDay,
+    MonitorState,
+    SignalLog,
+    SignalOutcome,
+)
+
+logger = get_logger(__name__)
+
+TELEGRAM_MAX_AGE = timedelta(minutes=120)  # kênh có lúc im ban đêm → 2 giờ
+SENTIMENT_BACKLOG_AGE = timedelta(minutes=30)
+CHROMA_MAX_GAP = 200
+ADVISORY_FAIL_RATE = 0.20
+ADVISORY_GRACE = timedelta(minutes=30)
+# dag_advisory chạy HH:35, retry tối đa 3 × 5 phút → xong trước HH:55
+ADVISORY_DEADLINE_MINUTE = 55
+OHLCV_GRACE_MINUTE = 15  # sync HH:00 + vài phút
+EVAL_OVERDUE = timedelta(hours=2)  # quá hạn chấm (72 h + 1 h biên) thêm 2 h
+LEDGER_DEADLINE_HOUR = 1  # dag_ledger_daily 00:30 UTC
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    name: str
+    ok: bool
+    detail: str
+
+
+def _floor_hour(t: datetime) -> datetime:
+    return t.replace(minute=0, second=0, microsecond=0)
+
+
+def _epoch(t: datetime) -> float:
+    """naive UTC → epoch. KHÔNG dùng t.timestamp() trên naive: Python coi là giờ
+    local (WSL +07 lệch 7 tiếng, container UTC thì đúng — lỗi chỉ lộ một nơi)."""
+    if t.tzinfo is not None:
+        raise ValueError("cần naive UTC")
+    return t.replace(tzinfo=timezone.utc).timestamp()
+
+
+async def check_ohlcv(session, now: datetime, coins) -> CheckResult:
+    """Nến 1h vừa đóng phải có sau HH:15."""
+    lag = 1 if now.minute >= OHLCV_GRACE_MINUTE else 2
+    expected = _floor_hour(now) - timedelta(hours=lag)
+    res = await session.execute(
+        text(
+            "SELECT coin, max(open_time) FROM ohlcv WHERE timeframe = '1h' "
+            "AND coin = ANY(:c) GROUP BY coin"
+        ),
+        {"c": list(coins)},
+    )
+    latest = dict(res.all())
+    stale = {
+        c: latest.get(c) for c in coins if (latest.get(c) or datetime.min) < expected
+    }
+    if stale:
+        return CheckResult("ohlcv_fresh", False, f"nến 1h cuối < {expected}: {stale}")
+    return CheckResult("ohlcv_fresh", True, f"nến 1h cuối ≥ {expected}")
+
+
+def check_reconcile(summary: dict[str, int], since: datetime) -> CheckResult:
+    bad = {k: v for k, v in summary.items() if v}
+    if bad:
+        return CheckResult("ohlcv_reconcile", False, f"lệch Binance từ {since}: {bad}")
+    return CheckResult("ohlcv_reconcile", True, f"khớp Binance từ {since}")
+
+
+async def check_telegram(session, now: datetime) -> CheckResult:
+    last = (
+        await session.execute(text("SELECT max(ingested_at) FROM telegram_messages"))
+    ).scalar_one()
+    if last is None or now - last > TELEGRAM_MAX_AGE:
+        return CheckResult("telegram_fresh", False, f"tin nạp cuối {last}")
+    return CheckResult("telegram_fresh", True, f"tin nạp cuối {last}")
+
+
+async def check_sentiment_backlog(session, now: datetime) -> CheckResult:
+    # Cùng điều kiện với nlp/sentiment_pipeline.py: chưa xử lý VÀ có text
+    # (tin chỉ có media giữ is_processed=FALSE mãi — không tính).
+    n = (
+        await session.execute(
+            text(
+                "SELECT count(*) FROM telegram_messages WHERE is_processed = FALSE "
+                "AND message_text IS NOT NULL AND ingested_at < :t"
+            ),
+            {"t": now - SENTIMENT_BACKLOG_AGE},
+        )
+    ).scalar_one()
+    return CheckResult(
+        "sentiment_backlog", n == 0, f"{n} tin chờ sentiment > {SENTIMENT_BACKLOG_AGE}"
+    )
+
+
+def check_chroma(pg_candidates: int, chroma_count: int) -> CheckResult:
+    gap = pg_candidates - chroma_count
+    return CheckResult(
+        "chroma_sync",
+        abs(gap) <= CHROMA_MAX_GAP,
+        f"Postgres {pg_candidates} / Chroma {chroma_count} (chênh {gap})",
+    )
+
+
+async def check_signal_log(
+    session, now: datetime, strategy_version: str, coins
+) -> CheckResult:
+    lag = 0 if now.minute >= ADVISORY_DEADLINE_MINUTE else 1
+    as_of = _floor_hour(now) - timedelta(hours=lag)
+    got = sorted(
+        (
+            await session.execute(
+                select(SignalLog.coin).where(
+                    SignalLog.as_of == as_of,
+                    SignalLog.strategy_version == strategy_version,
+                )
+            )
+        ).scalars()
+    )
+    ok = got == sorted(coins)
+    return CheckResult("signal_log", ok, f"mốc {as_of} {strategy_version}: {got}")
+
+
+async def check_advisories(session, now: datetime) -> CheckResult:
+    missing = (
+        await session.execute(
+            select(func.count(SignalLog.id))
+            .outerjoin(Advisory, Advisory.signal_id == SignalLog.id)
+            .where(
+                Advisory.id.is_(None),
+                SignalLog.created_ts < _epoch(now - ADVISORY_GRACE),
+            )
+        )
+    ).scalar_one()
+    rows = (
+        (
+            await session.execute(
+                select(Advisory.explanation_status).where(
+                    Advisory.created_ts >= _epoch(now - timedelta(hours=24))
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    bad = sum(s != "ok" for s in rows)
+    rate = bad / len(rows) if rows else 0.0
+    ok = missing == 0 and rate <= ADVISORY_FAIL_RATE
+    return CheckResult(
+        "advisories",
+        ok,
+        f"thiếu giải thích {missing}; 24 h: {bad}/{len(rows)} không ok ({rate:.0%})",
+    )
+
+
+async def check_evaluator(session, now: datetime) -> CheckResult:
+    from agent.evaluator import EVALUATOR_VERSION, HORIZON, SYNC_MARGIN
+
+    overdue = (
+        await session.execute(
+            select(func.count(SignalLog.id))
+            .outerjoin(
+                SignalOutcome,
+                and_(
+                    SignalOutcome.signal_id == SignalLog.id,
+                    SignalOutcome.evaluator_version == EVALUATOR_VERSION,
+                ),
+            )
+            .where(
+                SignalOutcome.id.is_(None),
+                SignalLog.as_of < now - HORIZON - SYNC_MARGIN - EVAL_OVERDUE,
+            )
+        )
+    ).scalar_one()
+    return CheckResult("evaluator", overdue == 0, f"{overdue} tín hiệu quá hạn chấm")
+
+
+async def check_ledger(session, now: datetime) -> CheckResult:
+    yesterday = (now - timedelta(days=1)).date()
+    if now.hour < LEDGER_DEADLINE_HOUR:
+        yesterday -= timedelta(days=1)
+    first_ts = (
+        await session.execute(select(func.min(SignalLog.created_ts)))
+    ).scalar_one()
+    if (
+        first_ts is None
+        or datetime.fromtimestamp(first_ts, timezone.utc).date() > yesterday
+    ):
+        return CheckResult("ledger_daily", True, "chưa có ngày nào cần xuất")
+    has = (
+        await session.execute(select(LedgerDay.day).where(LedgerDay.day == yesterday))
+    ).scalar_one_or_none()
+    return CheckResult(
+        "ledger_daily",
+        has is not None,
+        f"hash ngày {yesterday}: {'có' if has else 'THIẾU'}",
+    )
+
+
+async def save_and_diff(
+    session, results: list[CheckResult], now: datetime
+) -> list[CheckResult]:
+    """Lưu monitor_state; trả các check ĐỔI trạng thái (hoặc lần đầu mà đỏ)."""
+    prev = {
+        r.check_name: r for r in (await session.execute(select(MonitorState))).scalars()
+    }
+    changed = []
+    for r in results:
+        p = prev.get(r.name)
+        if p is None:
+            session.add(
+                MonitorState(
+                    check_name=r.name,
+                    ok=r.ok,
+                    detail=r.detail,
+                    since=now,
+                    checked_at=now,
+                )
+            )
+            if not r.ok:
+                changed.append(r)
+        else:
+            if p.ok != r.ok:
+                p.since = now
+                changed.append(r)
+            p.ok, p.detail, p.checked_at = r.ok, r.detail, now
+    await session.commit()
+    return changed
+
+
+def format_alert(changed: list[CheckResult]) -> str:
+    lines = [("✅ " if r.ok else "🔴 ") + f"{r.name}: {r.detail}" for r in changed]
+    return "[crypto-agent] giám sát\n" + "\n".join(lines)
+
+
+def send_alert(message: str, channel: Optional[str] = None) -> None:
+    """
+    ALERT_CHANNEL bắt buộc: "telegram" (ALERT_BOT_TOKEN + ALERT_CHAT_ID) hoặc
+    "log" (chỉ ghi log — chọn TƯỜNG MINH khi chưa có bot, không phải default ngầm).
+    """
+    channel = channel or os.environ.get("ALERT_CHANNEL", "").strip()
+    if channel == "log":
+        logger.warning(f"[ALERT] {message}")
+        return
+    if channel != "telegram":
+        raise RuntimeError(
+            f"ALERT_CHANNEL phải là 'telegram' hoặc 'log', nhận {channel!r}"
+        )
+    import requests
+
+    token = os.environ.get("ALERT_BOT_TOKEN", "").strip()
+    chat = os.environ.get("ALERT_CHAT_ID", "").strip()
+    if not token or not chat:
+        raise RuntimeError(
+            "ALERT_CHANNEL=telegram cần ALERT_BOT_TOKEN và ALERT_CHAT_ID"
+        )
+    r = requests.post(
+        f"https://api.telegram.org/bot{token}/sendMessage",
+        json={"chat_id": chat, "text": message},
+        timeout=20,
+    )
+    r.raise_for_status()
+
+
+def summarize(results: list[CheckResult]) -> dict[str, Any]:
+    return {r.name: ("ok" if r.ok else "RED") for r in results}

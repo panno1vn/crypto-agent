@@ -27,6 +27,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -335,11 +336,31 @@ class SignalCorrection(Base):
     created_ts = Column(Float(precision=53), nullable=False)
 
 
+class LedgerDay(Base):
+    """
+    Hash ngày của sổ (MVP_DESIGN §3.5): file JSON chuẩn hóa của MỘT ngày (gom
+    dòng theo thời điểm GHI, created_ts/evaluated_ts) chứa prev_hash của ngày
+    trước; day_hash = sha256(file). Sửa một ngày cũ làm vỡ mọi ngày sau.
+    """
+
+    __tablename__ = "ledger_days"
+
+    day = Column(Date, primary_key=True)  # ngày UTC
+    day_hash = Column(String(64), nullable=False, unique=True)
+    prev_hash = Column(String(64), nullable=False)
+    n_signal_log = Column(Integer, nullable=False)
+    n_advisories = Column(Integer, nullable=False)
+    n_signal_outcomes = Column(Integer, nullable=False)
+    n_signal_corrections = Column(Integer, nullable=False)
+    created_ts = Column(Float(precision=53), nullable=False)
+
+
 APPEND_ONLY_TABLES = (
     SignalLog.__table__,
     Advisory.__table__,
     SignalOutcome.__table__,
     SignalCorrection.__table__,
+    LedgerDay.__table__,
 )
 for _table in APPEND_ONLY_TABLES:
     event.listen(_table, "after_create", DDL(APPEND_ONLY_FUNCTION_SQL))
@@ -358,3 +379,17 @@ class BotUser(Base):
     subscribed = Column(Boolean, nullable=False)
     created_at = Column(DateTime, nullable=False)
     updated_at = Column(DateTime, nullable=False)
+
+
+class MonitorState(Base):
+    """Trạng thái gần nhất của từng check giám sát — chỉ cảnh báo khi ĐỔI trạng thái."""
+
+    __tablename__ = "monitor_state"
+
+    check_name = Column(String(50), primary_key=True)
+    ok = Column(Boolean, nullable=False)
+    detail = Column(Text, nullable=False)
+    since = Column(
+        DateTime, nullable=False
+    )  # naive UTC, lúc chuyển sang trạng thái này
+    checked_at = Column(DateTime, nullable=False)

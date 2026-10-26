@@ -24,9 +24,7 @@ import argparse
 import asyncio
 import json
 import sys
-import time
-from datetime import datetime, timezone
-from decimal import Decimal
+from datetime import datetime
 from pathlib import Path
 
 from binance import AsyncClient
@@ -37,79 +35,10 @@ from sqlalchemy.ext.asyncio import create_async_engine
 load_dotenv()
 
 from data_pipeline.binance.ohlcv_pipeline import COINS, TIMEFRAMES  # noqa: E402
+from data_pipeline.binance.reconcile import scan  # noqa: E402
 from rag.config import get_db_dsn  # noqa: E402
 
-FIELDS = ("open", "high", "low", "close", "volume")  # kline [1]..[5]
 AUDIT_DIR = Path("logs/ohlcv_repair")
-
-
-def _utc(ms: int) -> datetime:
-    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).replace(tzinfo=None)
-
-
-def _ms(t: datetime) -> int:
-    return int(t.replace(tzinfo=timezone.utc).timestamp() * 1000)
-
-
-def compare(db_rows: list, klines: list, now_ms: int) -> dict:
-    """
-    db_rows: (open_time, open, high, low, close, volume) đọc từ DB.
-    Trả {"mismatch": [...], "unclosed": [...], "not_on_binance": [...]}.
-    So sau khi đổi về float, cùng đường đi của pipeline (parse_kline → float →
-    NUMERIC(20,8)): volume XRP 1d 100195741.9 lưu thành ...90000001. So
-    Decimal chính xác báo thêm 64 nến XRP "lệch" chỉ vì làm tròn float.
-    """
-    by_open = {_utc(k[0]): k for k in klines}
-    out = {"mismatch": [], "unclosed": [], "not_on_binance": []}
-    for row in db_rows:
-        t = row[0]
-        k = by_open.get(t)
-        if k is None:
-            out["not_on_binance"].append({"open_time": t.isoformat()})
-            continue
-        old = dict(zip(FIELDS, (Decimal(str(v)) for v in row[1:6])))
-        if int(k[6]) >= now_ms:
-            out["unclosed"].append({"open_time": t.isoformat(), "old": old})
-            continue
-        new = dict(zip(FIELDS, (Decimal(x) for x in k[1:6])))
-        if any(float(old[f]) != float(new[f]) for f in FIELDS):
-            out["mismatch"].append({"open_time": t.isoformat(), "old": old, "new": new})
-    return out
-
-
-async def _scan(engine, client) -> dict:
-    now_ms = int(time.time() * 1000)
-    result = {}
-    async with engine.connect() as conn:
-        for coin in COINS:
-            for tf in TIMEFRAMES:
-                rows = (
-                    await conn.execute(
-                        text(
-                            "SELECT open_time, open, high, low, close, volume FROM ohlcv "
-                            "WHERE coin = :c AND timeframe = :tf ORDER BY open_time"
-                        ),
-                        {"c": coin, "tf": tf},
-                    )
-                ).all()
-                if not rows:
-                    raise RuntimeError(f"{coin} {tf}: bảng ohlcv rỗng")
-                klines = await client.get_historical_klines(
-                    symbol=coin,
-                    interval=tf,
-                    start_str=_ms(rows[0][0]),
-                    end_str=_ms(rows[-1][0]),
-                )
-                r = compare(rows, klines, now_ms)
-                result[f"{coin} {tf}"] = {"rows": len(rows), **r}
-                print(
-                    f"{coin} {tf:3s}: {len(rows):6d} nến | lệch {len(r['mismatch']):4d} | "
-                    f"chưa đóng {len(r['unclosed'])} | Binance không có "
-                    f"{len(r['not_on_binance'])}",
-                    flush=True,
-                )
-                await asyncio.sleep(0.2)
-    return result
 
 
 async def _repair(engine, result: dict) -> None:
@@ -154,7 +83,9 @@ async def main(cmd: str) -> int:
     )
     client = await AsyncClient.create()  # klines public: không cần khóa
     try:
-        result = await _scan(engine, client)
+        result = await scan(
+            engine, client, COINS, TIMEFRAMES, progress=lambda m: print(m, flush=True)
+        )
         bad = {k: r for k, r in result.items() if r["mismatch"] or r["unclosed"]}
         missing = sum(len(r["not_on_binance"]) for r in result.values())
         n_mis = sum(len(r["mismatch"]) for r in result.values())

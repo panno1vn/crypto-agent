@@ -63,6 +63,13 @@ services:
       # Từ container: http://host.docker.internal:11434 (đi qua Docker Desktop
       # vào Ollama trong WSL, đã kiểm N33). Script chạy trong WSL dùng localhost.
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:?Thiếu OLLAMA_BASE_URL trong .env}
+      # --- MVP: hash ngày + giám sát (docs/MVP_DESIGN.md §3.5, §3.7) ---
+      LEDGER_DIR: /opt/airflow/ledger
+      # "log" (chọn TƯỜNG MINH khi chưa có bot) hoặc "telegram" (cần 2 biến dưới;
+      # thiếu thì agent/monitor.send_alert raise — kiểm trong code, không ở đây).
+      ALERT_CHANNEL: ${ALERT_CHANNEL:?Thiếu ALERT_CHANNEL trong .env (log hoặc telegram)}
+      ALERT_BOT_TOKEN: ${ALERT_BOT_TOKEN:-}
+      ALERT_CHAT_ID: ${ALERT_CHAT_ID:-}
     ports:
       - "8081:8080"
     volumes:
@@ -72,6 +79,7 @@ services:
       - ./nlp:/opt/airflow/nlp
       - ./rag:/opt/airflow/rag
       - ./agent:/opt/airflow/agent
+      - ./ledger:/opt/airflow/ledger
       - ./models:/opt/airflow/models:ro
       - ./logs/airflow:/opt/airflow/logs
       - ./crypto_session_dag_catchup.session:/opt/airflow/crypto_session_dag_catchup.session
