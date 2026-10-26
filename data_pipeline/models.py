@@ -22,16 +22,21 @@ from datetime import timedelta
 
 from sqlalchemy import (
     ARRAY,
+    DDL,
     BigInteger,
     Boolean,
+    CheckConstraint,
     Column,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     String,
     Text,
     UniqueConstraint,
+    event,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import declarative_base, relationship
 from sqlalchemy.sql import func
 from sqlalchemy.types import DECIMAL
@@ -83,7 +88,8 @@ class TelegramMessage(Base):
 
     created_at = Column(DateTime, nullable=False)
     ingested_at = Column(DateTime, default=func.now(), nullable=False)
-    is_processed = Column(Boolean, default=False, nullable=False)
+    # index tạo ở migration d4a9f21b8e37; khai báo ở đây để `alembic check` sạch
+    is_processed = Column(Boolean, default=False, nullable=False, index=True)
 
     # --- Ngày 19: Engagement-Weighted Sentiment ---
     # Khớp đúng migration d4a9f21b8e37_add_sentiment_fields_to_telegram_.py
@@ -168,3 +174,187 @@ class TechnicalIndicator(Base):
 
     confluence_score = Column(DECIMAL(5, 4), nullable=True)
     trend_direction = Column(String(20), nullable=True)
+
+
+# ==========================================
+# 4. SỔ TÍN HIỆU (MVP tuần 6, docs/MVP_DESIGN.md §3.2) — APPEND-ONLY
+# ==========================================
+# Bằng chứng forward-test cho người ngoài: ghi rồi thì KHÔNG sửa, không xóa.
+# Lớp 1 (ở đây): trigger chặn UPDATE/DELETE/TRUNCATE. Lớp 2: role ứng dụng
+# chỉ INSERT/SELECT (tuần 7, khi tạo user DB prod). Lớp 3: hash ngày công bố
+# ngoài (dag_ledger_daily). Sai thì thêm dòng SignalCorrection, không sửa.
+#
+# Trigger gắn vào bảng bằng sự kiện "after_create" để Base.metadata.create_all
+# (DB test, conftest.py) cũng có trigger — chỉ đặt trong migration thì test
+# chạy trên bảng không trigger và xanh mà không chứng minh gì. Migration
+# 0b5d7e3f9a21 chép cùng câu SQL (migration phải tự đứng được).
+# SQL không dùng ký tự '%' (DDL() định dạng chuỗi bằng %) và không dùng ':'.
+
+APPEND_ONLY_FUNCTION_SQL = """
+CREATE OR REPLACE FUNCTION forbid_append_only_mutation() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION USING
+        ERRCODE = 'insufficient_privilege',
+        MESSAGE = 'bang ' || TG_TABLE_NAME || ' la append-only, cam ' || TG_OP;
+END;
+$$
+"""
+
+
+def append_only_trigger_sql(table: str) -> list[str]:
+    return [
+        f"CREATE TRIGGER {table}_no_update_delete BEFORE UPDATE OR DELETE ON {table} "
+        "FOR EACH ROW EXECUTE FUNCTION forbid_append_only_mutation()",
+        f"CREATE TRIGGER {table}_no_truncate BEFORE TRUNCATE ON {table} "
+        "FOR EACH STATEMENT EXECUTE FUNCTION forbid_append_only_mutation()",
+    ]
+
+
+class SignalLog(Base):
+    __tablename__ = "signal_log"
+    __table_args__ = (
+        UniqueConstraint(
+            "coin", "as_of", "strategy_version", name="uq_signal_log_coin_asof_version"
+        ),
+        CheckConstraint(
+            "direction IN ('long', 'short', 'neutral')", name="ck_signal_log_direction"
+        ),
+        CheckConstraint(
+            "news_status IN ('confirmed', 'conflicted', 'neutral', 'no_data')",
+            name="ck_signal_log_news_status",
+        ),
+        # should_trade ⇔ đủ 5 trường lệnh; không lệnh ⇔ cả 5 NULL
+        CheckConstraint(
+            "(should_trade AND entry_price IS NOT NULL AND stop_loss IS NOT NULL "
+            "AND take_profit IS NOT NULL AND rr_ratio IS NOT NULL "
+            "AND risk_level IS NOT NULL) OR (NOT should_trade AND entry_price IS NULL "
+            "AND stop_loss IS NULL AND take_profit IS NULL AND rr_ratio IS NULL "
+            "AND risk_level IS NULL)",
+            name="ck_signal_log_trade_fields",
+        ),
+        CheckConstraint(
+            "NOT should_trade OR direction <> 'neutral'",
+            name="ck_signal_log_neutral_no_trade",
+        ),
+    )
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    as_of = Column(DateTime, nullable=False)  # naive UTC, mốc giờ tròn
+    coin = Column(String(20), nullable=False)
+    strategy_version = Column(String(20), nullable=False)
+    strategy_hash = Column(String(64), nullable=False)
+    code_version = Column(String(40), nullable=False)  # git sha
+
+    direction = Column(String(8), nullable=False)
+    confidence = Column(DECIMAL(6, 4), nullable=False)
+    should_trade = Column(Boolean, nullable=False)
+    technical_score = Column(DECIMAL(6, 4), nullable=False)
+    sentiment_score = Column(DECIMAL(6, 4), nullable=True)  # NULL = không có dữ liệu
+    news_score = Column(DECIMAL(6, 4), nullable=True)
+    sentiment_available = Column(Boolean, nullable=False)
+    news_status = Column(String(12), nullable=False)
+
+    entry_price = Column(DECIMAL(20, 8), nullable=True)
+    stop_loss = Column(DECIMAL(20, 8), nullable=True)
+    take_profit = Column(DECIMAL(20, 8), nullable=True)
+    rr_ratio = Column(DECIMAL(6, 3), nullable=True)
+    risk_level = Column(String(8), nullable=True)
+
+    # watermark dữ liệu đã dùng, weights_used, reasoning — để kiểm toán
+    inputs = Column(JSONB, nullable=False)
+    created_ts = Column(Float(precision=53), nullable=False)  # time.time()
+
+
+class Advisory(Base):
+    __tablename__ = "advisories"
+    __table_args__ = (
+        CheckConstraint(
+            "explanation_status IN ('ok', 'llm_error', 'guardrail_blocked')",
+            name="ck_advisories_status",
+        ),
+    )
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    signal_id = Column(
+        BigInteger, ForeignKey("signal_log.id"), nullable=False, unique=True
+    )
+    message = Column(Text, nullable=False)
+    explanation_status = Column(String(20), nullable=False)
+    model = Column(String(100), nullable=False)
+    prompt_sha256 = Column(String(64), nullable=False)
+    news_ids = Column(ARRAY(String(150)), nullable=False)  # "kênh:msg_id"
+    llm_latency_s = Column(Float(precision=53), nullable=True)  # NULL khi LLM lỗi
+    created_ts = Column(Float(precision=53), nullable=False)
+
+
+class SignalOutcome(Base):
+    """Kết quả chấm 1 tín hiệu (ghi 1 lần khi đủ thời hạn, MVP_DESIGN §3.4)."""
+
+    __tablename__ = "signal_outcomes"
+    __table_args__ = (
+        UniqueConstraint(
+            "signal_id", "evaluator_version", name="uq_signal_outcomes_signal_version"
+        ),
+        CheckConstraint(
+            "outcome IN ('tp', 'sl', 'ambiguous_sl', 'expired', 'no_trade')",
+            name="ck_signal_outcomes_outcome",
+        ),
+        CheckConstraint(
+            "(outcome = 'no_trade' AND exit_time IS NULL AND exit_price IS NULL "
+            "AND return_pct IS NULL AND bars_to_exit IS NULL) OR (outcome <> "
+            "'no_trade' AND exit_time IS NOT NULL AND exit_price IS NOT NULL "
+            "AND return_pct IS NOT NULL AND bars_to_exit IS NOT NULL)",
+            name="ck_signal_outcomes_trade_fields",
+        ),
+    )
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    signal_id = Column(BigInteger, ForeignKey("signal_log.id"), nullable=False)
+    evaluator_version = Column(String(20), nullable=False)
+    outcome = Column(String(16), nullable=False)
+    exit_time = Column(DateTime, nullable=True)
+    exit_price = Column(DECIMAL(20, 8), nullable=True)
+    return_pct = Column(DECIMAL(10, 4), nullable=True)  # sau phí
+    bars_to_exit = Column(Integer, nullable=True)
+    # Giá đổi (%) từ close lúc as_of, theo giá — hướng áp ở bước phân tích
+    fwd_return_4h = Column(DECIMAL(10, 4), nullable=False)
+    fwd_return_24h = Column(DECIMAL(10, 4), nullable=False)
+    fwd_return_72h = Column(DECIMAL(10, 4), nullable=False)
+    evaluated_ts = Column(Float(precision=53), nullable=False)
+
+
+class SignalCorrection(Base):
+    """Ghi nhận một dòng signal_log sai — thêm dòng, không sửa dòng gốc."""
+
+    __tablename__ = "signal_corrections"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    signal_id = Column(BigInteger, ForeignKey("signal_log.id"), nullable=False)
+    reason = Column(Text, nullable=False)
+    created_ts = Column(Float(precision=53), nullable=False)
+
+
+APPEND_ONLY_TABLES = (
+    SignalLog.__table__,
+    Advisory.__table__,
+    SignalOutcome.__table__,
+    SignalCorrection.__table__,
+)
+for _table in APPEND_ONLY_TABLES:
+    event.listen(_table, "after_create", DDL(APPEND_ONLY_FUNCTION_SQL))
+    for _sql in append_only_trigger_sql(_table.name):
+        event.listen(_table, "after_create", DDL(_sql))
+
+
+class BotUser(Base):
+    """Người dùng bot Telegram (bảng thường, cập nhật được)."""
+
+    __tablename__ = "bot_users"
+
+    telegram_user_id = Column(BigInteger, primary_key=True, autoincrement=False)
+    consent_at = Column(DateTime, nullable=True)  # NULL = chưa /dongy
+    consent_text_sha256 = Column(String(64), nullable=True)
+    subscribed = Column(Boolean, nullable=False)
+    created_at = Column(DateTime, nullable=False)
+    updated_at = Column(DateTime, nullable=False)
