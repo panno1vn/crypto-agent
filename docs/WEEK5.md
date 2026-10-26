@@ -68,19 +68,19 @@ RAGAS Answer Relevancy gốc = cosine(câu hỏi, câu hỏi sinh ngược từ 
 ## 4. Milestone Tuần 5 — trạng thái thật
 
 - [x] Risk Manager: SL/TP đúng Long/Short × 3 mức, xử lý NaN ATR (20 test)
-- [ ] **Signal Aggregator: trọng số có cơ sở từ ablation** — ablation sạch không ủng hộ 0.85/0.15/0 hơn 1.0/0/0; chờ Pan quyết (mục 5)
+- [x] Signal Aggregator: trọng số **có đo**, nhưng số đo không phân biệt 0.85/0.15/0 với TA-only — Pan giữ 0.85/0.15/0 (2026-10-26), lý do ghi đúng như vậy trong `agent/config.py`
 - [x] N32 trả lời rõ (bản sạch): TA+sentiment ≈ TA; +news lẫn lộn; tất cả thua buy & hold
 - [x] Ollama < 30 s/query (3b mọi cấu hình, 7b GPU), không OOM cùng embedder + reranker
-- [ ] RAGAS > 0,70: Faithfulness 0,756 ✅, Answer Relevancy ❌ (3.4)
+- [x] RAGAS: Faithfulness 0,756 > 0,70 ✅. Answer Relevancy (0,52) bỏ khỏi cổng theo D7 (Pan 2026-10-26, lý do 3.4), vẫn báo cáo
 - [x] Kiến trúc process chốt (nợ #3, Pan duyệt 2026-10-25)
 - [x] Pydantic AgentOutput 20/20; E2E confluence → aggregator → risk → LLM → JSON
 - [ ] Chấm mù v2 (con số chất lượng chính thức N35) — Pan
 
-## 5. Quyết định chờ Pan
-1. **Trọng số aggregator** (đo lại 2026-10-26): (a) giữ 0.85/0.15/0 — không hại đo được, giữ lớp sentiment trong sản phẩm, đo tiếp bằng `signal_log` forward; (b) TA-only 1.0/0/0 — không thêm thành phần khi không có bằng chứng; (c) 0.95/0.05/0 như N32 gốc. Đề xuất của Claude: (a), nhưng sửa lý do trong `agent/config.py` thành "không phân biệt được với TA-only", vì cả (a) lẫn (b) đều không có bằng chứng thắng.
-2. D7: ngưỡng chấp nhận RAGAS/latency — đề xuất bỏ Answer Relevancy khỏi cổng (3.4).
-3. Chấm mù `logs/n35/cham_mu_v2.html`, lưu điểm `logs/n35/diem_cham_v2.json`.
-4. Chiến lược thua buy & hold: vẫn go-live closed beta với chiến lược này (kết quả âm vẫn là bằng chứng vận hành trung thực), hay dành thời gian tuần 6 cho chiến lược trước? Đề xuất: giữ lịch — mục tiêu v3 là bằng chứng vận hành, và đổi chiến lược bây giờ không có dữ liệu sạch để chọn tốt hơn.
+## 5. Quyết định của Pan (chốt 2026-10-26)
+1. **Trọng số aggregator — GIỮ 0.85/0.15/0.** Các phương án đã cân nhắc: (a) giữ 0.85/0.15/0 — không hại đo được, giữ lớp sentiment trong sản phẩm, đo tiếp bằng `signal_log` forward; (b) TA-only 1.0/0/0 — không thêm thành phần khi không có bằng chứng; (c) 0.95/0.05/0 như N32 gốc. Đề xuất của Claude: (a), nhưng sửa lý do trong `agent/config.py` thành "không phân biệt được với TA-only", vì cả (a) lẫn (b) đều không có bằng chứng thắng.
+2. **D7 — bỏ Answer Relevancy khỏi cổng.** Cổng chất lượng = Faithfulness ≥ 0,70 + chấm mù tiêu chí 2 (đúng hướng / `should_trade`) + luật nhất quán của guardrail; Relevancy vẫn báo cáo kèm giải thích (3.4).
+3. **Chấm mù v2: chấm sau, viết MVP trước.** `logs/n35/cham_mu_v2.html` → `logs/n35/diem_cham_v2.json`.
+4. **Giữ lịch go-live 1/12.** Câu hỏi: vẫn go-live closed beta với chiến lược này (kết quả âm vẫn là bằng chứng vận hành trung thực), hay dành thời gian tuần 6 cho chiến lược trước? Đề xuất: giữ lịch — mục tiêu v3 là bằng chứng vận hành, và đổi chiến lược bây giờ không có dữ liệu sạch để chọn tốt hơn.
 
 ## 6. Chuyển sang tuần 6
 - Thiết kế MVP (`docs/MVP_DESIGN.md`): `dag_advisory`, `signal_log` append-only, evaluator, bot — đưa `reconcile_ohlcv.py check` (cửa sổ gần) vào preflight/evaluator.

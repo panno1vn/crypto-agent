@@ -24,9 +24,18 @@ docs/GHI_CHU_NGAY32.md):
   -0.903, run af8e1ad4… / 0087dba3…), 06-06→10-07 tốt 4/kém 0 (21.548 →
   23.950, run 4c118ac3… / a41e3bc4…). Có dấu hiệu, chưa kiểm định thống
   kê; mỗi coin chênh vài lệnh. Đo lại bằng walk-forward N67-68.
+- **2026-10-26: MỌI số ở trên đo trên dữ liệu hỏng + look-ahead** (nến dở bị
+  đóng băng; backtest thấy nến 1d/4h chưa đóng — docs/WEEK5.md mục 3.1). Đo
+  lại cùng tham số trên dữ liệu sạch: 06-06→08-16 TA −7.676 / +sent −7.598
+  (run ca7995c8… / 418b44bb…), 06-06→10-07 9.297 / 9.091 (6b890905… /
+  db7dc4dd…); sent − TA theo coin dấu lẫn lộn → KHÔNG phân biệt được với
+  TA-only. Cơ sở "sentiment ≥ TA" ở trên không còn. Pan GIỮ 0.85/0.15/0
+  (2026-10-26): không hại đo được, giữ lớp sentiment trong sản phẩm, đo tiếp
+  bằng signal_log forward. Cả chiến lược thua buy & hold ở 2 cửa sổ.
 - News = 0.0: kém hơn TA-only ở 14/15 cặp (quantile, coin) và trùng nguồn
   với sentiment (nợ #11). Sau re-tag: news − sentiment kém 4/5 coin
-  (06-06→08-16), lẫn lộn 3/2 (06-06→10-07) → giữ 0. Có dấu hiệu.
+  (06-06→08-16), lẫn lộn 3/2 (06-06→10-07) → giữ 0. Có dấu hiệu. Dữ liệu
+  sạch 2026-10-26: kém 3/5 (08-16), tốt 4/5 (10-07) — vẫn lẫn lộn, giữ 0.
 - Ngưỡng should_trade 0.65 lấy từ safety check tuần 7 của roadmap, CHƯA đo.
 
 Đọc từ env để N32 đổi được mà không sửa code. Giá trị sai (không phải số,
