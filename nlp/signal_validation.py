@@ -30,7 +30,7 @@ from typing import Optional
 
 import pandas as pd
 from pydantic import BaseModel
-from scipy.stats import pearsonr
+from scipy.stats import binomtest, pearsonr, spearmanr
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -56,6 +56,16 @@ class ValidationReport(BaseModel):
     is_significant: bool
     sample_size: int
     window_hours: int
+    # Nợ #17 (2026-10-26): lag_buckets = số khung giá DỊCH VỀ SAU so với khung
+    # sentiment. 0 = cùng kỳ (N20 gốc); 1 = sentiment [t, t+w) so với lợi nhuận
+    # [t+w, t+2w) — biết đủ sentiment trước khi khung giá bắt đầu → dự báo thật.
+    lag_buckets: int = 0
+    spearman: Optional[float] = None
+    spearman_p_value: Optional[float] = None
+    # Tỉ lệ cùng dấu (bỏ sentiment = 0) + kiểm định nhị thức so với 0.5
+    sign_hit_rate: Optional[float] = None
+    sign_n: Optional[int] = None
+    sign_p_value: Optional[float] = None
     lookback_days: int
     computed_at: datetime
 
@@ -176,11 +186,26 @@ async def _load_price_returns(
 # Align + Pearson correlation
 # ---------------------------------------------------------------------------
 def _align(
-    sentiment_df: pd.DataFrame, price_df: pd.DataFrame, window_hours: int
+    sentiment_df: pd.DataFrame,
+    price_df: pd.DataFrame,
+    window_hours: int,
+    lag_buckets: int = 0,
 ) -> pd.DataFrame:
+    """
+    Ghép khung sentiment [t, t+w) với lợi nhuận của khung giá bắt đầu tại
+    t + lag_buckets·w. Dòng giá mở lúc T có price_return = close(T)/close(T−w) − 1
+    = lợi nhuận [T, T+w). lag 0 → cùng kỳ; lag ≥ 1 → khung giá sau khi
+    sentiment đã đủ (không nhìn tương lai).
+    """
+    if lag_buckets < 0:
+        raise ValueError(f"lag_buckets phải >= 0: {lag_buckets}")
+    price = price_df.copy()
+    price.index = price.index - pd.Timedelta(hours=window_hours * lag_buckets)
     aligned = pd.merge_asof(
         sentiment_df.reset_index().rename(columns={"created_at": "timestamp"}),
-        price_df.reset_index().rename(columns={"open_time": "timestamp"}),
+        price.rename_axis("open_time")
+        .reset_index()
+        .rename(columns={"open_time": "timestamp"}),
         on="timestamp",
         direction="nearest",
         # Tolerance = nửa window: chỉ match nến giá THỰC SỰ gần nhất,
@@ -196,6 +221,7 @@ async def validate_sentiment_signal(
     lookback_days: int = 30,
     language: Optional[str] = None,
     window_hours: int = 4,
+    lag_buckets: int = 0,
 ) -> ValidationReport:
     """
     Raises:
@@ -206,7 +232,7 @@ async def validate_sentiment_signal(
         session, coin, lookback_days, language, window_hours
     )
     price_df = await _load_price_returns(session, coin, timeframe=f"{window_hours}h")
-    aligned = _align(sentiment_df, price_df, window_hours)
+    aligned = _align(sentiment_df, price_df, window_hours, lag_buckets)
 
     sample_size = len(aligned)
     if sample_size < 3:
@@ -217,10 +243,17 @@ async def validate_sentiment_signal(
         )
 
     corr, p_value = pearsonr(aligned["weighted_sentiment"], aligned["price_return"])
+    rho, rho_p = spearmanr(aligned["weighted_sentiment"], aligned["price_return"])
+    signed = aligned[aligned["weighted_sentiment"] != 0]
+    hits = int(
+        ((signed["weighted_sentiment"] > 0) == (signed["price_return"] > 0)).sum()
+    )
+    sign_n = len(signed)
+    sign_p = binomtest(hits, sign_n, 0.5).pvalue if sign_n else None
 
     logger.info(
-        f"[SIGNAL_VALIDATION] coin={coin} lang={language} "
-        f"n={sample_size} corr={corr:.4f} p={p_value:.4f}"
+        f"[SIGNAL_VALIDATION] coin={coin} lang={language} lag={lag_buckets} "
+        f"n={sample_size} corr={corr:.4f} p={p_value:.4f} spearman={rho:.4f}"
     )
 
     return ValidationReport(
@@ -233,6 +266,12 @@ async def validate_sentiment_signal(
         window_hours=window_hours,
         lookback_days=lookback_days,
         computed_at=_utc_naive_now(),
+        lag_buckets=lag_buckets,
+        spearman=float(rho),
+        spearman_p_value=float(rho_p),
+        sign_hit_rate=hits / sign_n if sign_n else None,
+        sign_n=sign_n,
+        sign_p_value=None if sign_p is None else float(sign_p),
     )
 
 

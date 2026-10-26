@@ -65,6 +65,9 @@ Chạy lại E2E cùng `as_of` ra tín hiệu khác — chính là cách 3.1 l�
 ### 3.4 Answer Relevancy không đo đúng thứ cần đo
 RAGAS Answer Relevancy gốc = cosine(câu hỏi, câu hỏi sinh ngược từ trả lời) × (không dè dặt). Guardrail BẮT câu trả lời dè dặt ("đây không phải lời khuyên…", nêu thiếu dữ liệu) → noncommittal 18/20 → điểm gốc ≈ 0; Ollama chỉ trả 1 generation thay vì 3. Cosine thuần 0,52 với một câu hỏi cố định ("Giải thích tín hiệu…") đo độ giống bề mặt, không đo giải thích có đúng trọng tâm. Đề xuất: không dùng relevancy làm cổng; tiêu chí 2 của chấm mù (đúng hướng / đúng `should_trade`) + luật nhất quán của guardrail là thước đo trực tiếp hơn (Pan quyết, D7).
 
+### 3.5 Sentiment có dự báo giá không (nợ #17, đo 2026-10-26)
+5 coin × độ trễ 0 / 4 giờ / 24 giờ (khung 4 h, Pearson + Spearman + tỉ lệ cùng dấu): **không phép thử nào có ý nghĩa sau hiệu chỉnh Bonferroni** (15 phép thử, α = 0,0033); mọi |r| < 0,1; tỉ lệ cùng dấu 0,45-0,53. Với BTC (n = 971) phép đo đủ mạnh để thấy |r| ≥ 0,12 (80 % power) → nếu có hiệu ứng thì rất nhỏ, kể cả tính tới nhiễu của PhoBERT (F1 0,64). Giới hạn: coin ít tin (BNB n = 155) chỉ thấy được |r| ≥ 0,31. MLflow `Crypto_Agent_Signal_Validation_No17`: `08eaabdd…` (lag 0), `e8eed802…` (lag 1), `800d8a09…` (lag 6). Đọc: sentiment Telegram là lớp ngữ cảnh/giải thích, không phải nguồn dự báo giá.
+
 ## 4. Milestone Tuần 5 — trạng thái thật
 
 - [x] Risk Manager: SL/TP đúng Long/Short × 3 mức, xử lý NaN ATR (20 test)

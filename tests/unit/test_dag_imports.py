@@ -66,8 +66,16 @@ def test_dag_import_va_keyword_khop_source(dag_file):
     for module_name, name, lineno in _repo_imports(tree):
         module = importlib.import_module(module_name)
         if not hasattr(module, name):
-            errors.append(f"{dag_file.name}:{lineno} {module_name} không có {name!r}")
-            continue
+            # `from agent import monitor` nạp SUBMODULE — hasattr chỉ đúng khi
+            # submodule đã được nạp ở test khác trước (2026-10-26: test xanh khi
+            # chạy cả integration, đỏ khi chạy riêng unit). Thử nạp đúng cách.
+            try:
+                importlib.import_module(f"{module_name}.{name}")
+            except ModuleNotFoundError:
+                errors.append(
+                    f"{dag_file.name}:{lineno} {module_name} không có {name!r}"
+                )
+                continue
         obj = getattr(module, name)
         calls = _keyword_calls(tree, name)
         if not callable(obj) or not any(kws for kws, _ in calls):
