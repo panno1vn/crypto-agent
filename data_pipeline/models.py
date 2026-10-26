@@ -18,6 +18,8 @@ thích cá nhân. Trước khi sửa file này lần sau, LUÔN verify bằng:
 Xem thêm: docs/WEEK2.md mục 3 (bảng phân biệt 2 môi trường Python).
 """
 
+from datetime import timedelta
+
 from sqlalchemy import (
     ARRAY,
     BigInteger,
@@ -99,6 +101,15 @@ class TelegramMessage(Base):
 # ==========================================
 # 2. MARKET DATA LAYER (BINANCE)
 # ==========================================
+
+# Độ dài mỗi khung. Nến (open_time) đóng lúc open_time + độ dài; chỉ nến đã
+# đóng mới là dữ liệu "đã biết" tại một thời điểm (xem fetch_ohlcv_from_db).
+TIMEFRAME_DURATION = {
+    "15m": timedelta(minutes=15),
+    "1h": timedelta(hours=1),
+    "4h": timedelta(hours=4),
+    "1d": timedelta(days=1),
+}
 
 
 class OHLCV(Base):

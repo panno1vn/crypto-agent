@@ -36,6 +36,7 @@ import pandas as pd
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data_pipeline.logger import get_logger
+from data_pipeline.models import TIMEFRAME_DURATION
 from technical_analysis.confluence import analyze_confluence
 from technical_analysis.indicator_pipeline import fetch_ohlcv_from_db
 
@@ -96,11 +97,13 @@ async def build_confluence_signal_series(
     for i, (candle_time, row) in enumerate(base_df.iterrows()):
         if i % recompute_every_candles == 0:
             try:
+                # Quyết định lúc nến cơ sở ĐÓNG (giá = close của nó); chỉ nến
+                # đã đóng tại đó mới thấy được (2026-10-26, hết look-ahead 1d/4h).
                 result = await analyze_confluence(
                     session,
                     coin,
                     current_price=float(row["close"]),
-                    as_of=candle_time,
+                    as_of=candle_time + TIMEFRAME_DURATION[timeframe],
                 )
                 last_strength = result.strength if result.direction == "long" else 0.0
                 recompute_count += 1

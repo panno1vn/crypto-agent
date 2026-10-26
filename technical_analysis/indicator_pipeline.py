@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from data_pipeline.logger import get_logger
 from data_pipeline.models import OHLCV as OHLCVModel
-from data_pipeline.models import TechnicalIndicator
+from data_pipeline.models import TIMEFRAME_DURATION, TechnicalIndicator
 from technical_analysis.confluence import analyze_confluence
 from technical_analysis.indicators import calculate_all
 from technical_analysis.support_resistance import find_swing_points
@@ -71,14 +71,18 @@ async def fetch_ohlcv_from_db(
     """
     Đọc `limit` nến gần nhất của (coin, timeframe) từ bảng ohlcv.
 
-    as_of: nếu truyền, CHỈ lấy nến có open_time <= as_of (dùng cho
-    backtest lịch sử — tránh look-ahead bias khi mô phỏng "tại thời
-    điểm này trong quá khứ, ta chỉ biết được data đến đây"). Mặc định
-    None -> hành vi CŨ không đổi (lấy N nến gần nhất tính đến hiện tại).
+    as_of: thời điểm quyết định (naive UTC). Nếu truyền, CHỈ lấy nến ĐÃ
+    ĐÓNG tại as_of: open_time + độ dài khung <= as_of. Mặc định None ->
+    N nến gần nhất trong bảng (bảng chỉ chứa nến đã đóng, xem
+    drop_unclosed_klines).
+
+    Trước 2026-10-26 lọc `open_time <= as_of`: tại 08:00 vẫn thấy nến 1d
+    của chính ngày đó (đóng 24:00) và nến 4h đang chạy — look-ahead tới 23
+    giờ ở khung 1d (trọng số 0.40 trong confluence), 3 giờ ở khung 4h.
     """
     conditions = [OHLCVModel.coin == coin, OHLCVModel.timeframe == timeframe]
     if as_of is not None:
-        conditions.append(OHLCVModel.open_time <= as_of)
+        conditions.append(OHLCVModel.open_time <= as_of - TIMEFRAME_DURATION[timeframe])
 
     stmt = (
         select(OHLCVModel)

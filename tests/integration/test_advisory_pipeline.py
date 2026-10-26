@@ -31,7 +31,7 @@ def _candle(hour: int, close: float, tf: str = "1h") -> dict:
 
 
 @pytest.mark.asyncio
-async def test_lay_nen_1h_gan_nhat_tai_hoac_truoc_as_of(db_session):
+async def test_lay_nen_1h_da_dong_gan_nhat_tai_as_of(db_session):
     await db_session.execute(
         insert(OHLCV),
         [
@@ -42,10 +42,13 @@ async def test_lay_nen_1h_gan_nhat_tai_hoac_truoc_as_of(db_session):
         ],
     )
     await db_session.commit()
+    # 01:30: nến mở 01:00 còn chạy tới 02:00 → dùng nến 00:00 (bản trước
+    # 2026-10-26 trả 101.0 — giá của nến chưa đóng).
     assert (
         await latest_close(db_session, "BTCUSDT", T0 + timedelta(hours=1, minutes=30))
-        == 101.0
+        == 100.0
     )
+    assert await latest_close(db_session, "BTCUSDT", T0 + timedelta(hours=2)) == 101.0
     assert await latest_close(db_session, "BTCUSDT", T0 + timedelta(hours=5)) == 102.0
 
 

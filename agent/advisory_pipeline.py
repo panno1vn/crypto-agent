@@ -31,6 +31,7 @@ from agent.agent_output import AgentOutput, build_agent_output
 from agent.risk_manager import RiskLevel, calculate_sl_tp
 from agent.signal_aggregator import SignalWeights, aggregate_signal, load_signal_weights
 from data_pipeline.logger import get_logger
+from data_pipeline.models import TIMEFRAME_DURATION
 from data_pipeline.symbols import to_base_symbol
 from rag.news_confirmation import correlate_news_with_technical
 from rag.retriever import search_telegram_news
@@ -60,13 +61,14 @@ def _utc_naive_now() -> datetime:
 
 
 async def latest_close(session, coin: str, as_of: datetime) -> float:
+    """Close của nến 1h ĐÃ ĐÓNG gần nhất tại as_of (open_time + 1h <= as_of)."""
     row = (
         await session.execute(
             text(
                 "SELECT close, open_time FROM ohlcv WHERE coin = :c AND timeframe = '1h' "
                 "AND open_time <= :t ORDER BY open_time DESC LIMIT 1"
             ),
-            {"c": coin, "t": as_of},
+            {"c": coin, "t": as_of - TIMEFRAME_DURATION["1h"]},
         )
     ).first()
     if row is None:
@@ -102,7 +104,9 @@ async def build_advisory(
     weights = weights if weights is not None else load_signal_weights()
 
     close = await latest_close(session, coin, t)
-    ta = await analyze_confluence(session, coin, current_price=close, as_of=as_of)
+    # as_of=t cả khi chạy live: nếu bảng lỡ có nến chưa đóng, live vẫn không
+    # dùng nó → live và chạy lại cùng mốc thấy đúng một tập nến.
+    ta = await analyze_confluence(session, coin, current_price=close, as_of=t)
     news_conf = await correlate_news_with_technical(session, coin, ta, as_of=as_of)
     final = aggregate_signal(ta, news_conf, weights=weights)
 

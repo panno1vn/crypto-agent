@@ -102,3 +102,54 @@ async def test_upsert_updates_all_columns_not_partial(db_session, seeded_ohlcv):
     saved = result.scalars().all()
 
     assert len(saved) == 1, "ON CONFLICT không hoạt động đúng — bị duplicate row!"
+
+
+# ---------------------------------------------------------------------------
+# as_of = thời điểm quyết định: chỉ nến ĐÃ ĐÓNG (2026-10-26, look-ahead 1d/4h)
+# ---------------------------------------------------------------------------
+from technical_analysis.indicator_pipeline import fetch_ohlcv_from_db  # noqa: E402
+
+D0 = datetime(2026, 10, 25)
+
+
+def _bar(tf: str, open_time: datetime, close: float) -> dict:
+    return {
+        "coin": "BNBUSDT",
+        "timeframe": tf,
+        "open_time": open_time,
+        "open": close,
+        "high": close,
+        "low": close,
+        "close": close,
+        "volume": 1.0,
+    }
+
+
+@pytest.mark.asyncio
+async def test_as_of_khong_thay_nen_1d_4h_chua_dong(db_session):
+    await db_session.execute(
+        insert(OHLCVModel),
+        [
+            _bar("1d", D0 - timedelta(days=1), 736.77),
+            _bar("1d", D0, 743.62),  # nến ngày 25, đóng 26/10 00:00
+            _bar("4h", D0 + timedelta(hours=8), 743.54),
+            _bar("4h", D0 + timedelta(hours=12), 737.70),  # đóng 16:00
+        ],
+    )
+    await db_session.commit()
+    t = D0 + timedelta(hours=15)  # 15:00 — đúng mốc e2e N35
+
+    d1 = await fetch_ohlcv_from_db(db_session, "BNBUSDT", "1d", as_of=t)
+    h4 = await fetch_ohlcv_from_db(db_session, "BNBUSDT", "4h", as_of=t)
+    assert list(d1.index) == [D0 - timedelta(days=1)]
+    assert list(h4.index) == [D0 + timedelta(hours=8)]
+
+    # Đúng lúc đóng thì thấy (biên: open_time + độ dài == as_of)
+    h4_16 = await fetch_ohlcv_from_db(
+        db_session, "BNBUSDT", "4h", as_of=D0 + timedelta(hours=16)
+    )
+    assert h4_16.index[-1] == D0 + timedelta(hours=12)
+    d1_next = await fetch_ohlcv_from_db(
+        db_session, "BNBUSDT", "1d", as_of=D0 + timedelta(days=1)
+    )
+    assert d1_next.index[-1] == D0

@@ -365,9 +365,10 @@ async def test_build_component_series_as_of_va_forward_fill():
             recompute_every_candles=3,
         )
 
-    # 8 nến trong [idx2, idx9], recompute tại nến 0, 3, 6 của cửa sổ.
+    # 8 nến trong [idx2, idx9], recompute tại nến 0, 3, 6 của cửa sổ; as_of =
+    # lúc nến đó ĐÓNG (open_time + 1h), không phải open_time (look-ahead 1d/4h).
     assert len(df) == 8
-    assert ta_calls == [idx[2], idx[5], idx[8]]
+    assert ta_calls == [idx[3], idx[6], idx[9]]
     assert senti_calls == ta_calls
     assert list(df["strength"]) == [0.1] * 3 + [0.2] * 3 + [0.3] * 2
     # message_count = 1 → có sentiment; = 0 → NaN (không giả 0.0)

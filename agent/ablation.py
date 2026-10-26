@@ -11,8 +11,9 @@ Thiết kế (chi tiết + phương án thay thế: docs/nhat-ky/, task N32):
      sổ, cùng nến, cùng dữ liệu sentiment. Khác nhau duy nhất là trọng số.
 
   2. Không look-ahead:
-     - analyze_confluence(as_of=t) và aggregate_coin_sentiment(as_of=t) chỉ
-       thấy dữ liệu <= t.
+     - analyze_confluence và aggregate_coin_sentiment gọi với as_of = lúc nến
+       t ĐÓNG; chỉ thấy nến đã đóng tại đó (trước 2026-10-26: as_of=t thấy
+       cả nến 1d/4h chưa đóng — look-ahead, kết quả N32 cũ bị ảnh hưởng).
      - Tín hiệu shift(1) trước khi vào lệnh (như N12), xem _backtest_two_sided().
      - Ngưỡng vào/ra lệnh = quantile của confidence TRÊN ĐOẠN HIỆU CHỈNH
        (calib_frac đầu cửa sổ). Backtest CHỈ chạy trên đoạn còn lại. Nợ #5:
@@ -57,6 +58,7 @@ from agent.signal_aggregator import (
     sentiment_alignment,
 )
 from data_pipeline.logger import get_logger
+from data_pipeline.models import TIMEFRAME_DURATION
 from rag.news_confirmation import classify_news_status
 
 logger = get_logger(__name__)
@@ -133,11 +135,14 @@ async def build_component_series(
     last: Optional[dict] = None
     for i, (t, candle) in enumerate(base.iterrows()):
         if i % recompute_every_candles == 0:
+            # Quyết định lúc nến t ĐÓNG (giá = close của nó): chỉ nến/tin đã
+            # có tại đó (2026-10-26: as_of=t cũ thấy nến 1d/4h chưa đóng).
+            decided = t + TIMEFRAME_DURATION[timeframe]
             ta = await analyze_confluence(
-                session, coin, current_price=float(candle["close"]), as_of=t
+                session, coin, current_price=float(candle["close"]), as_of=decided
             )
             senti = await aggregate_coin_sentiment(
-                session, coin=coin, window_hours=sentiment_window_hours, as_of=t
+                session, coin=coin, window_hours=sentiment_window_hours, as_of=decided
             )
             last = {
                 "direction": ta.direction,
