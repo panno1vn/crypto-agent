@@ -50,6 +50,10 @@ STRATEGIES: dict[str, str] = {
     # 2026-10-26: TA 0.85 / sentiment 0.15 / news 0 (Pan giữ sau ablation sạch,
     # docs/WEEK5.md §5), should_trade > 0.65, RISK_CONFIG MEDIUM.
     "v1.0": "93204a63f361521bf2992da22d27ea24d1e042700fe5081ff9ca09a82cc19ac5",
+    # Cùng chiến lược, nhãn cho lượt chạy thử TRƯỚC ngày bật sổ thật (16/11,
+    # MVP_DESIGN M6): dòng sổ bất biến vĩnh viễn, nên dòng thử mang nhãn riêng
+    # và hash ngày công khai chỉ xuất "v1.0".
+    "v1.0-dev": "93204a63f361521bf2992da22d27ea24d1e042700fe5081ff9ca09a82cc19ac5",
 }
 
 

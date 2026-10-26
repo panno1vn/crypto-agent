@@ -53,6 +53,16 @@ services:
       # ngay ở get_collection() — xem rag/vector_store.py.
       ENRICH_INCLUDE_TIME: "false"
       ENRICH_INCLUDE_ENGAGEMENT: "false"
+      # --- MVP tuần 6: dag_advisory (docs/MVP_DESIGN.md §3.1) ---
+      # Bắt buộc: thiếu thì compose DỪNG, không chạy với default ngầm.
+      # STRATEGY_VERSION phải có trong agent/strategy_registry.py và khớp cấu
+      # hình đang nạp (v1.0-dev trước ngày bật sổ thật 16/11, sau đó v1.0).
+      STRATEGY_VERSION: ${STRATEGY_VERSION:?Thiếu STRATEGY_VERSION trong .env (v1.0-dev trước 16/11)}
+      LLM_PROVIDER: ${LLM_PROVIDER:?Thiếu LLM_PROVIDER trong .env (ollama)}
+      LLM_MODEL: ${LLM_MODEL:?Thiếu LLM_MODEL trong .env (qwen2.5:3b)}
+      # Từ container: http://host.docker.internal:11434 (đi qua Docker Desktop
+      # vào Ollama trong WSL, đã kiểm N33). Script chạy trong WSL dùng localhost.
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:?Thiếu OLLAMA_BASE_URL trong .env}
     ports:
       - "8081:8080"
     volumes:
@@ -61,6 +71,7 @@ services:
       - ./technical_analysis:/opt/airflow/technical_analysis
       - ./nlp:/opt/airflow/nlp
       - ./rag:/opt/airflow/rag
+      - ./agent:/opt/airflow/agent
       - ./models:/opt/airflow/models:ro
       - ./logs/airflow:/opt/airflow/logs
       - ./crypto_session_dag_catchup.session:/opt/airflow/crypto_session_dag_catchup.session
