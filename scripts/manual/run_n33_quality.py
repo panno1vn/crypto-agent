@@ -83,7 +83,7 @@ SETS = {
         "scores": "logs/n35/diem_cham_v3.json",
         "seed": 3536,
         "storage": "n35v3-cham",
-        "title": "Chấm mù N35 · ngữ cảnh v3 + prompt 8 quy tắc",
+        "title": "Chấm mù N35 · ngữ cảnh hiện tại (v4: không giá, điểm số thành chữ) + prompt 8 quy tắc",
         "run_prefix": "quality_p8_",
     },
 }
