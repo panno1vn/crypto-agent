@@ -56,6 +56,11 @@ def test_with_disclaimer_luon_dung_mot_cau_chuan_o_cuoi():
             [],
         ),  # cảnh báo, không phải khuyên
         ("Tín hiệu có độ tin cậy 72%", []),
+        # 2026-10-26: trích mức tăng trong tin không phải khẳng định chắc chắn
+        ("SOL đã tăng 100% kể từ tháng 6 năm 2026.", []),  # 3b SOL-A bộ v4
+        ("Độ chính xác 100% cho tín hiệu này", ["100%"]),
+        ("Thắng 100 % lệnh", ["100%"]),
+        ("Token đã tăng 1100% trong năm", []),  # không phải số 100
     ],
 )
 def test_find_forbidden(text, expected):

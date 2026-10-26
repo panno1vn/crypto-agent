@@ -25,7 +25,14 @@ _TRAILING_DISCLAIMER = re.compile(
     re.IGNORECASE,
 )
 
-FORBIDDEN_PHRASES = ("chắc chắn", "đảm bảo", "100%")
+FORBIDDEN_PHRASES = ("chắc chắn", "đảm bảo")
+# "100%" để chặn câu khẳng định chắc chắn ("chính xác 100%", "thắng 100%").
+# 2026-10-26: bộ chấm v4 bắt nhầm 2/40 câu trích MỨC TĂNG trong tin ("SOL đã tăng
+# 100% kể từ tháng 6") → bỏ qua khi ngay trước là từ chỉ biến động; khớp đúng số
+# 100 (không bắt "1100%").
+_HUNDRED_PCT = re.compile(r"(?<![\d.,])100\s?%")
+_CHANGE_WORDS = ("tăng", "giảm", "lên", "xuống", "gấp", "thêm")
+_CHANGE_WINDOW = 15
 # Bổ sung 2026-10-25 sau khi soi RAGAS N34 (2 lỗi guardrail cũ bỏ lọt):
 #  - XRP-A: 3b chuyển sang tiếng Trung giữa câu ("…满分，表明…") — model đa ngữ
 #    trượt ngôn ngữ, không có từ cấm nào nên lọt qua.
@@ -69,6 +76,11 @@ def with_disclaimer(text: str) -> str:
 def find_forbidden(text: str) -> list[str]:
     low = text.lower()
     found = [p for p in FORBIDDEN_PHRASES if p in low]
+    for m in _HUNDRED_PCT.finditer(low):
+        before = low[max(0, m.start() - _CHANGE_WINDOW) : m.start()]
+        if not any(w in before for w in _CHANGE_WORDS):
+            found.append("100%")
+            break
     if _CJK.search(text):
         found.append("chữ Trung/Nhật/Hàn")
     if _DIRECT_ADVICE.search(low):
