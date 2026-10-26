@@ -120,8 +120,12 @@ with DAG(
     max_active_runs=1,
     tags=["crypto", "advisory", "mvp"],
 ) as dag:
-    log_task = PythonOperator(task_id="log_signals", python_callable=run_log_signals)
+    # Cả 2 task nạp embedder + reranker (tin xác nhận / retriever) → pool 1 slot
+    # chung với sentiment/embed (MVP_DESIGN §3.1, đo RAM ở đợt 48 giờ).
+    log_task = PythonOperator(
+        task_id="log_signals", python_callable=run_log_signals, pool="ml_models"
+    )
     explain_task = PythonOperator(
-        task_id="explain_signals", python_callable=run_explain_signals
+        task_id="explain_signals", python_callable=run_explain_signals, pool="ml_models"
     )
     log_task >> explain_task

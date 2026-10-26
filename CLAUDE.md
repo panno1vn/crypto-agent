@@ -47,6 +47,8 @@ Chủ dự án: **Pan**, sinh viên IT, xây dự án này để luyện kỹ n�
 
 - **Local (WSL2 Ubuntu trên Windows, project ở `~/crypto-agent`)**: có Docker Compose stack đầy đủ (Postgres, Airflow, ChromaDB, MLflow), có `.env` và Telegram session.
 - **Cloud session**: KHÔNG có stack, KHÔNG có `.env`, KHÔNG có Telegram session, KHÔNG có khóa Binance, KHÔNG có GPU. Không cố khởi động docker-compose hay gọi API ngoài. Task cần những thứ đó thì dừng lại và ghi rõ trong PR: cần verify gì ở local, bằng lệnh nào.
+  - Context nội bộ (`docs/context/`, ghi chú ngày, nhật ký, bản chụp memory) KHÔNG có trên `main`; nó nằm ở nhánh `ctx` (chỉ tồn tại khi repo private). Kéo về thư mục làm việc, KHÔNG đưa vào index: `git fetch origin ctx && git restore --source=origin/ctx --worktree -- docs/context docs/MVP_DESIGN.md docs/GHI_CHU_NGAY35.md docs/nhat-ky crypto_agent_roadmap_v2.md`. Đọc `docs/context/12_memory_snapshot.md` (memory local) và file giao việc mới nhất `docs/context/13_*.md`.
+  - Làm trên nhánh tách từ `main`, mỗi việc 1 PR vào `main`. KHÔNG BAO GIỜ mở PR từ `ctx` hay merge `ctx` (GitHub giữ commit của PR vĩnh viễn → lộ docs nội bộ khi bật public). Không tự merge PR.
 
 ## Cách làm việc với Pan (chi tiết ở `docs/context/10_working_with_pan.md`)
 

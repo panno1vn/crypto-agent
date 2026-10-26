@@ -93,4 +93,7 @@ with DAG(
         task_id="embed_messages",
         python_callable=run_embed_messages,
         execution_timeout=EXECUTION_TIMEOUT,
+        # Nạp embedder PyTorch: chạy lần lượt với sentiment/advisory trên máy 8 GB
+        # (MVP_DESIGN §3.1). Pool tạo bằng: airflow pools set ml_models 1 "..."
+        pool="ml_models",
     )

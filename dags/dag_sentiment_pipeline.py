@@ -87,4 +87,6 @@ with DAG(
     sentiment_task = PythonOperator(
         task_id="process_sentiment",
         python_callable=run_sentiment_pipeline,
+        # PhoBERT + FinBERT: chạy lần lượt với embed/advisory (MVP_DESIGN §3.1)
+        pool="ml_models",
     )
