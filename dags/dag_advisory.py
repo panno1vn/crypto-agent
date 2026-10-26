@@ -33,14 +33,18 @@ def _strategy_version() -> str:
 
 
 def _session_factory():
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    # Container Airflow = SQLAlchemy 1.4 (pin của Airflow 2.8): KHÔNG có
+    # async_sessionmaker (2.0) — dùng sessionmaker(class_=AsyncSession) như
+    # dag_calculate_indicators. Lỗi thật lượt đầu 2026-10-26 12:51 UTC.
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+    from sqlalchemy.orm import sessionmaker
 
     from rag.config import get_db_dsn
 
     engine = create_async_engine(
         get_db_dsn().replace("postgresql://", "postgresql+asyncpg://", 1)
     )
-    return engine, async_sessionmaker(engine, expire_on_commit=False)
+    return engine, sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 
 def run_log_signals(data_interval_end=None, **_):
