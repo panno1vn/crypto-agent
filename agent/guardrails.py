@@ -132,14 +132,62 @@ def signal_consistency_violations(
     return found
 
 
+# Bổ sung 2026-10-26 (lượt sổ thật đầu tiên, signal 4 BNB): 3b gán sai vai trò
+# CẢ 3 mức giá — "Mua vào khi giá chạm 736.946" (= stop loss), "Ngắt lỗ 736.207"
+# (= hỗ trợ), "Lợi nhuận 744.273" (= kháng cự). Pan chốt: LLM KHÔNG viết giá
+# (quy tắc 8 của system prompt); bot hiển thị bảng giá lấy từ code. Mọi số nằm
+# trong ±PRICE_BAND quanh giá hiện tại (trừ số đứng trước '%' và số dạng năm) bị
+# coi là nhắc giá. Đọc mỗi số theo cả 2 kiểu: '.' thập phân ("736.946") và '.'
+# phân cách nghìn kiểu Việt ("80.416" = 80416).
+PRICE_BAND = 0.20
+_NUM_TOKEN = re.compile(r"\d[\d.,]*\d|\d")
+_YEAR = re.compile(r"(19|20)\d\d")
+
+
+def _readings(tok: str) -> set[float]:
+    out = set()
+    for cand in (
+        tok.replace(",", ""),  # 80,416.01 → 80416.01 ; 736.946 → 736.946
+        tok.replace(".", "").replace(",", "."),  # 80.416,01 → 80416.01 ; 80.416 → 80416
+    ):
+        try:
+            out.add(float(cand))
+        except ValueError:
+            pass
+    return out
+
+
+def price_mentions(text: str, ref_price: float) -> list[str]:
+    """Các số trong văn bản trông như giá (±PRICE_BAND quanh ref_price)."""
+    if not ref_price > 0:
+        raise ValueError(f"ref_price phải > 0, nhận {ref_price!r}")
+    found = []
+    for m in _NUM_TOKEN.finditer(text):
+        tok = m.group()
+        if text[m.end() : m.end() + 2].lstrip().startswith("%") or _YEAR.fullmatch(tok):
+            continue
+        if any(abs(x / ref_price - 1) <= PRICE_BAND for x in _readings(tok)):
+            found.append(tok)
+    return found
+
+
 def apply_guardrails(
-    text: str, should_trade: bool | None = None, direction: str | None = None
+    text: str,
+    should_trade: bool | None = None,
+    direction: str | None = None,
+    ref_price: float | None = None,
 ) -> GuardrailResult:
-    """should_trade/direction: có thì kiểm thêm nhất quán với tín hiệu (cổng 2)."""
+    """
+    should_trade/direction: có thì kiểm thêm nhất quán với tín hiệu (cổng 2).
+    ref_price: có thì chặn văn bản nhắc giá (đường chạy thật luôn truyền —
+    explain_message bắt buộc tham số này).
+    """
     body = strip_disclaimer(text)
     violations = find_forbidden(body)
     if should_trade is not None:
         if direction is None:
             raise ValueError("Kiểm nhất quán cần cả should_trade lẫn direction")
         violations += signal_consistency_violations(body, should_trade, direction)
+    if ref_price is not None and price_mentions(body, ref_price):
+        violations.append("nhắc giá")
     return GuardrailResult(text=body, violations=violations)

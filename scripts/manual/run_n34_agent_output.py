@@ -60,6 +60,9 @@ def main() -> None:
             fx["user_message"],
             should_trade=signal.should_trade,
             direction=signal.direction,
+            # Fixture N33 không lưu giá đóng cửa: ca có lệnh dùng entry, ca không
+            # lệnh không kiểm nhắc giá (quy tắc 8 có từ 2026-10-26, sau N34).
+            ref_price=None if setup is None else setup.entry_price,
         )
         out = build_agent_output(
             signal,

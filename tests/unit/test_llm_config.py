@@ -5,6 +5,8 @@ agent/llm_config.py + agent/advisory_prompt.py, không cần Ollama.
 Phần gọi server thật: tests/integration/test_llm_ollama.py.
 """
 
+import json
+
 import pytest
 
 from agent.advisory_prompt import (
@@ -167,10 +169,11 @@ def test_system_prompt_co_guardrail():
         assert phrase in ADVISORY_SYSTEM_PROMPT
 
 
-def test_gia_lam_tron_6_chu_so_co_nghia():
-    # Ca BTC-B (N33) từng đưa "63215.91907082683" vào prompt. Dùng đúng số ca
-    # đó: _setup() mặc định (entry 80863, ATR 900) cho SL/TP tròn sẵn nên không
-    # bắt được lỗi (lần viết đầu test xanh cả trên code cũ).
+def test_ngu_canh_v3_khong_chua_gia():
+    # 2026-10-26: 3b chép sai vai trò cả 3 mức giá BNB khi ngữ cảnh có giá; bỏ
+    # hẳn giá khỏi ngữ cảnh. Dùng chính detector của guardrail để kiểm.
+    from agent.guardrails import price_mentions
+
     setup = calculate_sl_tp(
         entry_price=63085.82,
         direction="long",
@@ -182,10 +185,12 @@ def test_gia_lam_tron_6_chu_so_co_nghia():
     )
     msg = build_advisory_user_message(_signal(True), setup, [])
     setup_line = next(ln for ln in msg.splitlines() if ln.startswith("Thiết lập lệnh"))
-    for token in setup_line.replace(",", " ").split():
-        digits = token.strip('{}":').replace(".", "")
-        if digits.isdigit():
-            assert len(digits.lstrip("0")) <= 6, token
+    assert json.loads(setup_line.split(": ", 1)[1]) == {
+        "direction": "long",
+        "risk_level": "medium",
+        "rr_ratio": 2.0,
+    }
+    assert price_mentions(msg, setup.entry_price) == []
 
 
 # Ngữ cảnh v2 (2026-10-25): 3b phủ nhận tín hiệu ở 5/20 ca N33 + 4/4 e2e khi

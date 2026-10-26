@@ -57,9 +57,15 @@ def explain_signal(
     signal: FinalSignal,
     setup: Optional[TradeSetup],
     news: list[dict[str, Any]],
+    *,
+    ref_price: Optional[float],
     max_attempts: int = 2,
 ) -> ExplanationResult:
-    """Ghép ngữ cảnh từ tín hiệu + tin rồi sinh giải thích (đường chạy thật)."""
+    """
+    Ghép ngữ cảnh từ tín hiệu + tin rồi sinh giải thích (đường chạy thật).
+    ref_price: giá hiện tại (close nến vừa đóng) để guardrail chặn văn bản nhắc
+    giá. Bắt buộc truyền; None chỉ dành cho chạy lại thí nghiệm cũ thiếu giá.
+    """
     user = build_advisory_user_message(signal, setup, news)
     return explain_message(
         client,
@@ -67,6 +73,7 @@ def explain_signal(
         user,
         should_trade=signal.should_trade,
         direction=signal.direction,
+        ref_price=ref_price,
         max_attempts=max_attempts,
     )
 
@@ -78,6 +85,7 @@ def explain_message(
     *,
     should_trade: bool,
     direction: str,
+    ref_price: Optional[float],
     max_attempts: int = 2,
 ) -> ExplanationResult:
     """
@@ -104,7 +112,12 @@ def explain_message(
             return ExplanationResult(
                 "llm_error", None, model, attempt, error=f"{type(e).__name__}: {e}"
             )
-        g = apply_guardrails(res.text, should_trade=should_trade, direction=direction)
+        g = apply_guardrails(
+            res.text,
+            should_trade=should_trade,
+            direction=direction,
+            ref_price=ref_price,
+        )
         if g.ok:
             return ExplanationResult("ok", g.text, model, attempt)
         violations = g.violations or ["rỗng sau khi bỏ disclaimer"]

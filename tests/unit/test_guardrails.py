@@ -169,3 +169,52 @@ def test_nhat_quan_khong_bat_nham_chieu_nguoc_bi_phu_dinh(
         ).violations
         == expected
     )
+
+
+# ---------------------------------------------------------------------------
+# Nhắc giá (2026-10-26): LLM không được viết giá — bot hiển thị bảng giá từ code
+# ---------------------------------------------------------------------------
+from agent.guardrails import price_mentions  # noqa: E402
+
+BNB_THAT = (
+    "- Thiết lập lệnh:\n  - Mua vào khi giá chạm 736.946.\n"
+    "  - Ngắt lỗ khi giá xuống dưới 736.207.\n  - Lợi nhuận khi giá lên trên 744.273.\n"
+    "  - Rủi ro: 2:1."
+)
+
+
+def test_message_bnb_that_bi_chan():
+    # signal 4 lượt sổ thật đầu tiên: cả 3 mức giá gán sai vai trò
+    assert price_mentions(BNB_THAT, 743.43) == ["736.946", "736.207", "744.273"]
+    res = apply_guardrails(
+        BNB_THAT, should_trade=True, direction="long", ref_price=743.43
+    )
+    assert "nhắc giá" in res.violations and not res.ok
+
+
+def test_phan_cach_nghin_kieu_viet():
+    assert price_mentions("BTC quanh 80.416 USD", 80416.01) == ["80.416"]
+    assert price_mentions("BTC quanh 80,416.01 USD", 80416.01) == ["80,416.01"]
+
+
+@pytest.mark.parametrize(
+    "text,ref",
+    [
+        ("Độ tin cậy 85% , kỹ thuật 96 %.", 100.74),  # SOL ~100: số trước % bỏ qua
+        ("Tin ngày 22/9/2026 về ETH.", 2334.05),  # năm không phải giá ETH
+        ("Tỷ lệ R/R là 2.0, độ tin cậy 0.85.", 1.2944),  # XRP ~1.29
+        ("Có 5 tin liên quan.", 743.43),
+    ],
+)
+def test_so_khong_phai_gia_khong_bi_chan(text, ref):
+    assert price_mentions(text, ref) == []
+
+
+def test_khong_truyen_ref_price_thi_khong_kiem_gia():
+    res = apply_guardrails(BNB_THAT, should_trade=True, direction="long")
+    assert "nhắc giá" not in res.violations
+
+
+def test_ref_price_khong_hop_le_thi_raise():
+    with pytest.raises(ValueError):
+        price_mentions("736.946", 0)

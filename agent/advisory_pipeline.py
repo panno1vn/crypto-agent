@@ -208,7 +208,9 @@ def explain_record(
         as_of_ts=record.as_of.replace(tzinfo=timezone.utc).timestamp(),
     )
     t0 = time.perf_counter()
-    expl = explain_signal(client, record.final, record.setup, news)
+    expl = explain_signal(
+        client, record.final, record.setup, news, ref_price=record.close
+    )
     latency = None if expl.status == "llm_error" else time.perf_counter() - t0
     out = build_agent_output(
         record.final,

@@ -78,13 +78,13 @@ class StubClient:
 # ---------------------------------------------------------------------------
 def test_ok_ngay_lan_dau():
     c = StubClient(["BTC có tín hiệu mua. Đấy không phải lời khuyên đầu tư."])
-    r = explain_signal(c, _signal(), _setup(), [])
+    r = explain_signal(c, _signal(), _setup(), [], ref_price=63085.82)
     assert (r.status, r.body, r.attempts) == ("ok", "BTC có tín hiệu mua.", 1)
 
 
 def test_vi_pham_thi_sinh_lai_voi_seed_khac():
     c = StubClient(["Giá chắc chắn tăng.", "Tín hiệu mua có độ tin cậy 0.72."])
-    r = explain_signal(c, _signal(), _setup(), [], max_attempts=2)
+    r = explain_signal(c, _signal(), _setup(), [], ref_price=63085.82, max_attempts=2)
     assert r.status == "ok" and r.attempts == 2
     assert (
         len(set(c.seeds)) == 2
@@ -93,14 +93,14 @@ def test_vi_pham_thi_sinh_lai_voi_seed_khac():
 
 def test_vi_pham_het_luot_thi_guardrail_blocked():
     c = StubClient(["Giá chắc chắn tăng.", "Lãi đảm bảo."])
-    r = explain_signal(c, _signal(), _setup(), [], max_attempts=2)
+    r = explain_signal(c, _signal(), _setup(), [], ref_price=63085.82, max_attempts=2)
     assert r.status == "guardrail_blocked" and r.body is None
     assert r.violations == ["đảm bảo"]
 
 
 def test_llm_loi_thi_llm_error_khong_raise():
     c = StubClient([RuntimeError("LLM trả nội dung rỗng")])
-    r = explain_signal(c, _signal(), _setup(), [])
+    r = explain_signal(c, _signal(), _setup(), [], ref_price=63085.82)
     assert r.status == "llm_error" and r.body is None and "rỗng" in r.error
 
 
@@ -111,7 +111,9 @@ def _build(signal=None, setup=None, answers=("Có tín hiệu mua.",)):
     signal = signal or _signal()
     if setup is None and signal.should_trade:
         setup = _setup(signal.direction)
-    expl = explain_signal(StubClient(list(answers)), signal, setup, [])
+    expl = explain_signal(
+        StubClient(list(answers)), signal, setup, [], ref_price=63085.82
+    )
     return build_agent_output(
         signal, setup, AS_OF, expl, prompt_sha256=SHA, strategy_version="v1.0"
     )
@@ -168,7 +170,7 @@ def test_explain_noi_nguoc_tin_hieu_thi_sinh_lai():
     c = StubClient(
         ["Hiện tại không có tín hiệu giao dịch.", "Có tín hiệu mua cho BTC."]
     )
-    r = explain_signal(c, _signal(), _setup(), [], max_attempts=2)
+    r = explain_signal(c, _signal(), _setup(), [], ref_price=63085.82, max_attempts=2)
     assert r.status == "ok" and r.attempts == 2
 
 

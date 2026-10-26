@@ -29,7 +29,11 @@ MAX_NEWS = 5
 # v1 chỉ có JSON → qwen2.5:3b phủ nhận tín hiệu ở 5/20 ca chấm N33 và 4/4 coin
 # e2e khi sentiment_available=false (hiểu "thiếu tin" thành "không có tín hiệu").
 # Đổi nội dung ngữ cảnh = tăng CONTEXT_VERSION (đi vào prompt_sha256 của AgentOutput).
-CONTEXT_VERSION = 2
+# v3 (2026-10-26): BỎ mọi mức giá khỏi ngữ cảnh. Lượt sổ thật đầu tiên 3b gán sai
+# vai trò cả 3 mức giá BNB; đo 20 ca: 73/77 số giá LLM viết ra chép từ khối
+# "Thiết lập lệnh", quy tắc 8 trong prompt KHÔNG giảm (3b 4→6/20, 7b 12→14/20
+# câu nhắc giá). Bảng giá do bot hiển thị từ code (Pan chốt: LLM không viết giá).
+CONTEXT_VERSION = 3
 _SIDE_VI = {"long": "MUA (long)", "short": "BÁN (short)"}
 
 ADVISORY_SYSTEM_PROMPT = (
@@ -44,7 +48,12 @@ ADVISORY_SYSTEM_PROMPT = (
     "4. confidence là độ mạnh của tín hiệu tổng hợp, KHÔNG phải xác suất thắng.\n"
     "5. Không dùng các từ 'chắc chắn', 'đảm bảo', '100%'. Không khuyên dùng đòn bẩy.\n"
     "6. Tiếng Việt tự nhiên, tối đa 150 từ.\n"
-    f"7. Kết thúc bằng đúng câu: '{DISCLAIMER}'"
+    f"7. Kết thúc bằng đúng câu: '{DISCLAIMER}'\n"
+    # 2026-10-26 (Pan chốt): 3b chép sai vai trò cả 3 mức giá BNB ở lượt sổ thật
+    # đầu tiên; bot hiển thị bảng giá từ code, guardrail chặn số dạng giá.
+    "8. KHÔNG viết bất kỳ mức giá nào (giá hiện tại, giá vào lệnh, dừng lỗ, chốt "
+    "lời, hỗ trợ, kháng cự, giá trong tin): hệ thống tự hiển thị bảng giá. Có thể "
+    "nói có thiết lập lệnh, mức rủi ro và tỷ lệ R/R."
 )
 
 
@@ -63,21 +72,12 @@ def _signal_block(signal: FinalSignal) -> dict[str, Any]:
     }
 
 
-def _px(price: Optional[float]) -> Optional[float]:
-    """6 chữ số có nghĩa: 63215.91907082683 → 63215.9, 1.495312 → 1.49531."""
-    return None if price is None else float(f"{price:.6g}")
-
-
 def _setup_block(setup: TradeSetup) -> dict[str, Any]:
+    # Không có giá (ngữ cảnh v3): LLM không thể chép sai thứ nó không thấy.
     return {
         "direction": setup.direction,
         "risk_level": setup.risk_level.value,
-        "entry_price": _px(setup.entry_price),
-        "stop_loss": _px(setup.stop_loss),
-        "take_profit": _px(setup.take_profit),
         "rr_ratio": round(setup.rr_ratio, 2),
-        "nearest_support": _px(setup.nearest_support),
-        "nearest_resistance": _px(setup.nearest_resistance),
     }
 
 
@@ -98,7 +98,8 @@ def build_advisory_user_message(
     if signal.should_trade:
         verdict = (
             f"Kết luận của hệ thống: CÓ tín hiệu {_SIDE_VI[signal.direction]}, "
-            "có thiết lập lệnh bên dưới."
+            "có thiết lập lệnh (bảng giá vào lệnh/dừng lỗ/chốt lời do hệ thống "
+            "hiển thị riêng)."
         )
     else:
         verdict = (

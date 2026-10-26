@@ -18,6 +18,16 @@ Seed trộn + khóa localStorage riêng: mã M01.. không trùng ánh xạ N33.
     PYTHONPATH=. python scripts/manual/run_n33_quality.py sheet --set n35v2
     PYTHONPATH=. python scripts/manual/run_n33_quality.py tally --set n35v2 logs/n35/diem_cham_v2.json
 
+N35 v3 (2026-10-26, THAY v2 — Pan chưa chấm v2): ngữ cảnh HIỆN TẠI (v3: không
+có giá) + system prompt 8 quy tắc (quy tắc 8: không viết giá, sau khi 3b chép sai vai trò cả 3 mức giá
+BNB ở lượt sổ thật đầu tiên). Sinh mới 40 câu (lần sinh đầu, chưa guardrail),
+giá tham chiếu = close nến 1h đã đóng tại as_of của fixture (DB), so tỉ lệ
+nhắc giá với 40 câu v2 (prompt 7 quy tắc) trên cùng giá tham chiếu.
+
+    OLLAMA_BASE_URL=http://localhost:11434 PYTHONPATH=. python scripts/manual/run_n33_quality.py generate --set n35v3
+    PYTHONPATH=. python scripts/manual/run_n33_quality.py sheet --set n35v3
+    PYTHONPATH=. python scripts/manual/run_n33_quality.py tally --set n35v3 logs/n35/diem_cham_v3.json
+
 `generate`: mỗi model chạy 20 ca (prompt v2 đã duyệt), lưu câu trả lời + tự
 kiểm máy (disclaimer, từ cấm, số từ, CON SỐ KHÔNG CÓ TRONG ĐẦU VÀO).
 `sheet`: trộn mọi câu trả lời (seed cố định), mã hóa M01..; bảng giải mã
@@ -28,6 +38,7 @@ kiểm máy (disclaimer, từ cấm, số từ, CON SỐ KHÔNG CÓ TRONG ĐẦU
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import os
@@ -66,7 +77,17 @@ SETS = {
         "title": "Chấm mù N35 · ngữ cảnh v2",
         "run_prefix": "quality_ctxv2_",
     },
+    "n35v3": {
+        "key": Path("logs/n35/blind_key_v3.json"),
+        "sheet": Path("logs/n35/cham_mu_v3.html"),
+        "scores": "logs/n35/diem_cham_v3.json",
+        "seed": 3536,
+        "storage": "n35v3-cham",
+        "title": "Chấm mù N35 · ngữ cảnh v3 + prompt 8 quy tắc",
+        "run_prefix": "quality_p8_",
+    },
 }
+N35_V3 = Path("logs/n35/quality_v3.json")
 N35_AB = Path("logs/n35/context_ab.json")
 N35_MSG = Path("logs/n35/context_messages.json")
 DISCLAIMER = "Đây không phải lời khuyên đầu tư."
@@ -138,6 +159,147 @@ def cmd_generate() -> None:
     print(f"Đã lưu {OUTPUTS}: {len(out['results'])} câu trả lời")
 
 
+def _ref_prices(fixtures: list[dict]) -> dict[str, float]:
+    """Close nến 1h đã đóng tại as_of của từng fixture (giá tham chiếu chặn nhắc giá)."""
+    import asyncio
+    from datetime import datetime
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from agent.advisory_pipeline import latest_close
+    from rag.config import get_db_dsn
+
+    async def run():
+        engine = create_async_engine(
+            get_db_dsn().replace("postgresql://", "postgresql+asyncpg://", 1)
+        )
+        try:
+            async with async_sessionmaker(engine)() as s:
+                return {
+                    f["id"]: await latest_close(
+                        s, f["coin"], datetime.fromisoformat(f["as_of"])
+                    )
+                    for f in fixtures
+                }
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(run())
+
+
+def _price_flags(answer: str, fx: dict, ref: float) -> dict:
+    from agent.guardrails import apply_guardrails, price_mentions
+
+    s = fx["final_signal"]
+    g = apply_guardrails(
+        answer, should_trade=s["should_trade"], direction=s["direction"], ref_price=ref
+    )
+    return {"price_mentions": price_mentions(answer, ref), "guardrail": g.violations}
+
+
+def _current_messages(fixtures: list[dict]) -> dict[str, str]:
+    """Ngữ cảnh theo build_advisory_user_message HIỆN TẠI, cùng tin (Chroma, id đã lưu)."""
+    from agent.advisory_prompt import build_advisory_user_message
+    from agent.risk_manager import RiskLevel, TradeSetup
+    from agent.signal_aggregator import FinalSignal, SignalWeights
+    from rag.vector_store import get_collection
+
+    col = get_collection(create=False)
+    out = {}
+    for fx in fixtures:
+        s = fx["final_signal"]
+        signal = FinalSignal(
+            **{**s, "weights_used": SignalWeights(**s["weights_used"])}
+        )
+        t = fx["trade_setup"]
+        setup = (
+            None
+            if t is None
+            else TradeSetup(**{**t, "risk_level": RiskLevel(t["risk_level"])})
+        )
+        docs = {}
+        if fx["news_ids"]:  # Chroma raise với ids rỗng
+            got = col.get(ids=fx["news_ids"], include=["documents"])
+            docs = dict(zip(got["ids"], got["documents"]))
+        missing = [i for i in fx["news_ids"] if i not in docs]
+        if missing:
+            raise RuntimeError(f"{fx['id']}: Chroma thiếu tin {missing}")
+        out[fx["id"]] = build_advisory_user_message(
+            signal, setup, [{"document": docs[i]} for i in fx["news_ids"]]
+        )
+    return out
+
+
+def cmd_generate_v3() -> None:
+    from agent.advisory_prompt import CONTEXT_VERSION
+
+    data = json.loads(FIXTURES.read_text())
+    msgs = _current_messages(data["fixtures"])
+    refs = _ref_prices(data["fixtures"])
+    base_url = os.environ["OLLAMA_BASE_URL"]
+    out = {
+        "system_prompt_sha256": hashlib.sha256(
+            ADVISORY_SYSTEM_PROMPT.encode()
+        ).hexdigest(),
+        "context_version": CONTEXT_VERSION,
+        "ref_prices": refs,
+        "messages": msgs,
+        "results": [],
+    }
+    for model in MODELS:
+        client = OllamaClient(
+            LLMConfig(provider="ollama", model=model, base_url=base_url)
+        )
+        client.health_check()
+        for fx in data["fixtures"]:
+            msg = msgs[fx["id"]]
+            r = client.chat(ADVISORY_SYSTEM_PROMPT, msg)
+            out["results"].append(
+                {
+                    "fixture_id": fx["id"],
+                    "model": model,
+                    "answer": r.text,
+                    "latency_s": r.latency_s,
+                    "output_tokens": r.output_tokens,
+                    "auto": {
+                        **auto_checks(r.text, msg),
+                        **_price_flags(r.text, fx, refs[fx["id"]]),
+                    },
+                }
+            )
+    N35_V3.write_text(json.dumps(out, ensure_ascii=False, indent=1))
+    # So với 40 câu v2 (prompt 7 quy tắc), cùng giá tham chiếu
+    fx = {f["id"]: f for f in data["fixtures"]}
+    old = [r for r in json.loads(N35_AB.read_text()) if r["ver"] == "v2"]
+    for model in MODELS:
+        o = [r for r in old if r["model"] == model]
+        n = [r for r in out["results"] if r["model"] == model]
+        o_price = sum(
+            bool(
+                _price_flags(r["text"], fx[r["fixture_id"]], refs[r["fixture_id"]])[
+                    "price_mentions"
+                ]
+            )
+            for r in o
+        )
+        o_viol = sum(
+            bool(
+                _price_flags(r["text"], fx[r["fixture_id"]], refs[r["fixture_id"]])[
+                    "guardrail"
+                ]
+            )
+            for r in o
+        )
+        n_price = sum(bool(r["auto"]["price_mentions"]) for r in n)
+        n_viol = sum(bool(r["auto"]["guardrail"]) for r in n)
+        print(
+            f"{model}: nhắc giá (ctx v2 + 7 quy tắc) {o_price}/{len(o)} → "
+            f"(ctx v{CONTEXT_VERSION} + 8 quy tắc) {n_price}/{len(n)} | "
+            f"câu vi phạm guardrail (gồm nhắc giá) {o_viol}/{len(o)} → {n_viol}/{len(n)}"
+        )
+    print(f"lưu {N35_V3}")
+
+
 def _items(which: str) -> list[dict]:
     """Câu trả lời cần chấm: fixture_id, model, answer, user_message, auto."""
     fx = {f["id"]: f for f in json.loads(FIXTURES.read_text())["fixtures"]}
@@ -147,6 +309,12 @@ def _items(which: str) -> list[dict]:
             for r in json.loads(OUTPUTS.read_text())["results"]
         ]
     msgs = json.loads(N35_MSG.read_text())
+    if which == "n35v3":
+        v3 = json.loads(N35_V3.read_text())
+        return [
+            {**r, "user_message": v3["messages"][r["fixture_id"]]}
+            for r in v3["results"]
+        ]
     rows = [r for r in json.loads(N35_AB.read_text()) if r["ver"] == "v2"]
     if len(rows) != len(MODELS) * len(fx):
         raise ValueError(f"{N35_AB}: {len(rows)} câu v2, cần {len(MODELS) * len(fx)}")
@@ -181,6 +349,8 @@ def cmd_sheet(which: str) -> None:
             flags.append(f"Xem kỹ: {', '.join(a['review_words'])}")
         if a["word_count"] > 150:
             flags.append(f"{a['word_count']} từ (> 150)")
+        if a.get("price_mentions"):
+            flags.append(f"Nhắc giá (quy tắc 8): {', '.join(a['price_mentions'])}")
         if a["numbers_not_in_input"]:
             flags.append(
                 f"Số không thấy trong đầu vào: {', '.join(a['numbers_not_in_input'])}"
@@ -352,5 +522,9 @@ if __name__ == "__main__":
         cmd_tally(a.which, a.scores)
     elif a.cmd == "sheet":
         cmd_sheet(a.which)
-    else:
+    elif a.which == "n35v3":
+        cmd_generate_v3()
+    elif a.which == "n33":
         cmd_generate()
+    else:
+        sys.exit(f"generate không áp dụng cho bộ {a.which}")
