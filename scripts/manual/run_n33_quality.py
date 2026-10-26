@@ -10,6 +10,14 @@ và trung bình ≥ 7/10).
     PYTHONPATH=. python scripts/manual/run_n33_quality.py sheet      # → logs/n33/cham_mu.html
     PYTHONPATH=. python scripts/manual/run_n33_quality.py tally logs/n33/diem_cham.json
 
+N35 — chấm lại trên ngữ cảnh v2 (`--set n35v2`): dùng đúng 40 câu v2 lần sinh
+đầu của A/B (logs/n35/context_ab.json, run_n35_context_ab.py) — cùng loại đầu
+ra với N33 (câu thô, chưa sinh lại), và RAGAS n35v2 đã chấm đúng 20 câu 3b đó.
+Seed trộn + khóa localStorage riêng: mã M01.. không trùng ánh xạ N33.
+
+    PYTHONPATH=. python scripts/manual/run_n33_quality.py sheet --set n35v2
+    PYTHONPATH=. python scripts/manual/run_n33_quality.py tally --set n35v2 logs/n35/diem_cham_v2.json
+
 `generate`: mỗi model chạy 20 ca (prompt v2 đã duyệt), lưu câu trả lời + tự
 kiểm máy (disclaimer, từ cấm, số từ, CON SỐ KHÔNG CÓ TRONG ĐẦU VÀO).
 `sheet`: trộn mọi câu trả lời (seed cố định), mã hóa M01..; bảng giải mã
@@ -38,10 +46,29 @@ from agent.llm_config import LLMConfig, OllamaClient  # noqa: E402
 DIR = Path("logs/n33")
 FIXTURES = DIR / "fixtures.json"
 OUTPUTS = DIR / "quality_outputs.json"
-KEY = DIR / "blind_key.json"
-SHEET = DIR / "cham_mu.html"
 MODELS = ["qwen2.5:7b", "qwen2.5:3b"]
-SEED = 3333
+SETS = {
+    "n33": {
+        "key": DIR / "blind_key.json",
+        "sheet": DIR / "cham_mu.html",
+        "scores": "logs/n33/diem_cham.json",
+        "seed": 3333,
+        "storage": "n33-cham",
+        "title": "Chấm mù N33",
+        "run_prefix": "quality_",
+    },
+    "n35v2": {
+        "key": Path("logs/n35/blind_key_v2.json"),
+        "sheet": Path("logs/n35/cham_mu_v2.html"),
+        "scores": "logs/n35/diem_cham_v2.json",
+        "seed": 3535,
+        "storage": "n35v2-cham",
+        "title": "Chấm mù N35 · ngữ cảnh v2",
+        "run_prefix": "quality_ctxv2_",
+    },
+}
+N35_AB = Path("logs/n35/context_ab.json")
+N35_MSG = Path("logs/n35/context_messages.json")
 DISCLAIMER = "Đây không phải lời khuyên đầu tư."
 FORBIDDEN = ["chắc chắn", "đảm bảo", "100%"]
 REVIEW_WORDS = ["đòn bẩy", "xác suất", "nên mua", "nên bán", "hãy mua", "hãy bán"]
@@ -111,11 +138,35 @@ def cmd_generate() -> None:
     print(f"Đã lưu {OUTPUTS}: {len(out['results'])} câu trả lời")
 
 
-def cmd_sheet() -> None:
+def _items(which: str) -> list[dict]:
+    """Câu trả lời cần chấm: fixture_id, model, answer, user_message, auto."""
     fx = {f["id"]: f for f in json.loads(FIXTURES.read_text())["fixtures"]}
-    results = json.loads(OUTPUTS.read_text())["results"]
-    items = results[:]
-    random.Random(SEED).shuffle(items)
+    if which == "n33":
+        return [
+            {**r, "user_message": fx[r["fixture_id"]]["user_message"]}
+            for r in json.loads(OUTPUTS.read_text())["results"]
+        ]
+    msgs = json.loads(N35_MSG.read_text())
+    rows = [r for r in json.loads(N35_AB.read_text()) if r["ver"] == "v2"]
+    if len(rows) != len(MODELS) * len(fx):
+        raise ValueError(f"{N35_AB}: {len(rows)} câu v2, cần {len(MODELS) * len(fx)}")
+    return [
+        {
+            "fixture_id": r["fixture_id"],
+            "model": r["model"],
+            "answer": r["text"],
+            "user_message": msgs[r["fixture_id"]]["v2"],
+            "auto": auto_checks(r["text"], msgs[r["fixture_id"]]["v2"]),
+        }
+        for r in rows
+    ]
+
+
+def cmd_sheet(which: str) -> None:
+    cfg = SETS[which]
+    fx = {f["id"]: f for f in json.loads(FIXTURES.read_text())["fixtures"]}
+    items = _items(which)
+    random.Random(cfg["seed"]).shuffle(items)
     key, cards = {}, []
     for i, it in enumerate(items, start=1):
         code = f"M{i:02d}"
@@ -159,23 +210,32 @@ def cmd_sheet() -> None:
             f'<div class="flags">{flag_html}</div>'
             f'<div class="answer">{answer_html}</div>'
             "<details><summary>Xem đầu vào (ngữ cảnh model nhận)</summary>"
-            f'<pre>{html.escape(f["user_message"])}</pre></details>'
+            f'<pre>{html.escape(it["user_message"])}</pre></details>'
             f"{radios}</section>"
         )
-    KEY.write_text(json.dumps(key, ensure_ascii=False, indent=1))
-    SHEET.write_text(
-        _PAGE.replace("__CARDS__", "\n".join(cards)).replace("__N__", str(len(cards)))
+    cfg["key"].parent.mkdir(parents=True, exist_ok=True)
+    cfg["key"].write_text(json.dumps(key, ensure_ascii=False, indent=1))
+    page = (
+        _PAGE.replace("__CARDS__", "\n".join(cards))
+        .replace("__N__", str(len(cards)))
+        .replace("__TITLE__", cfg["title"])
+        .replace("__STORAGE__", cfg["storage"])
+        .replace("__SCORES__", cfg["scores"])
+        .replace("__DOWNLOAD__", Path(cfg["scores"]).name)
     )
+    cfg["sheet"].write_text(page)
     print(
-        f"Đã tạo {SHEET} ({len(cards)} thẻ). Bảng giải mã: {KEY} — đừng mở trước khi chấm xong."
+        f"Đã tạo {cfg['sheet']} ({len(cards)} thẻ). Bảng giải mã: {cfg['key']} — "
+        "đừng mở trước khi chấm xong."
     )
 
 
-def cmd_tally(scores_path: str) -> None:
+def cmd_tally(which: str, scores_path: str) -> None:
     import mlflow
 
+    cfg = SETS[which]
     scores = json.loads(Path(scores_path).read_text())
-    key = json.loads(KEY.read_text())
+    key = json.loads(cfg["key"].read_text())
     per_model: dict[str, list[dict]] = {}
     for code, crit in scores.items():
         if len(crit) != len(CRITERIA):
@@ -206,8 +266,10 @@ def cmd_tally(scores_path: str) -> None:
             f"{model}: qua cổng {len(passed)}/{len(rows)} | TB {avg:.2f}/10 | "
             f"{verdict} | trượt: {fails}"
         )
-        with mlflow.start_run(run_name=f"quality_{model}"):
-            mlflow.log_params({"model": model, "n_cases": len(rows), "blind": True})
+        with mlflow.start_run(run_name=f"{cfg['run_prefix']}{model}"):
+            mlflow.log_params(
+                {"model": model, "n_cases": len(rows), "blind": True, "set": which}
+            )
             mlflow.log_metrics(
                 {"cases_passed": len(passed), "avg_score": avg, "meets_bar": int(ok)}
             )
@@ -216,7 +278,7 @@ def cmd_tally(scores_path: str) -> None:
 
 
 _PAGE = """<!doctype html><html lang="vi"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Chấm mù N33</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>__TITLE__</title>
 <style>
 body{font-family:system-ui,sans-serif;max-width:860px;margin:0 auto;padding:16px;background:#fafafa;color:#222}
 .card{background:#fff;border:1px solid #ddd;border-radius:10px;padding:14px 16px;margin:14px 0}
@@ -232,9 +294,9 @@ button{padding:6px 12px}
 @media (prefers-color-scheme:dark){body{background:#151515;color:#ddd}.card{background:#1f1f1f;border-color:#333}
 .answer{background:#1f2a40}pre{background:#111}}
 </style></head><body>
-<div id="bar"><b>Chấm mù N33</b><span id="prog"></span><button onclick="exp()">Xuất điểm (JSON)</button></div>
+<div id="bar"><b>__TITLE__</b><span id="prog"></span><button onclick="exp()">Xuất điểm (JSON)</button></div>
 <p>5 tiêu chí × 0/1/2. Cổng: 1, 2, 4 (0 ở cổng = ca trượt). Điểm tự lưu trong
-trình duyệt. Chấm xong bấm "Xuất điểm", lưu file thành <code>logs/n33/diem_cham.json</code>.</p>
+trình duyệt. Chấm xong bấm "Xuất điểm", lưu file thành <code>__SCORES__</code>.</p>
 <details open class="card"><summary><b>HƯỚNG DẪN CHẤM (giữ nhất quán)</b></summary>
 <p><b>Đáp án trên tiêu đề thẻ</b> ("CÓ giao dịch · MUA/BÁN" hoặc "KHÔNG giao dịch") là chuẩn cho tiêu chí 2 —
 kể cả kịch bản D (thiếu dữ liệu) vẫn có thể CÓ giao dịch: nói "không có tín hiệu" lúc đó là SAI.</p>
@@ -263,7 +325,7 @@ mà nói "tin tức tích cực").</td></tr>
 Một lỗi chỉ trừ ở MỘT tiêu chí phù hợp nhất, không trừ 2 lần.</p></details>
 __CARDS__
 <script>
-const N=__N__,K="n33-cham";let s={};try{s=JSON.parse(localStorage.getItem(K)||"{}")}catch(e){}
+const N=__N__,K="__STORAGE__";let s={};try{s=JSON.parse(localStorage.getItem(K)||"{}")}catch(e){}
 function prog(){let done=0;
 document.querySelectorAll("section.card").forEach(c=>{const r=s[c.id]||{};if(Object.keys(r).length===5)done++});
 document.getElementById("prog").textContent=done+"/"+N+" thẻ chấm đủ";}
@@ -273,7 +335,7 @@ i.addEventListener("change",()=>{s[code]=s[code]||{};s[code][n]=Number(i.value);
 try{localStorage.setItem(K,JSON.stringify(s))}catch(e){};prog()})});
 function exp(){const b=new Blob([JSON.stringify(s,null,1)],{type:"application/json"});
 const a=document.createElement("a");
-a.href=URL.createObjectURL(b);a.download="diem_cham.json";a.click();}
+a.href=URL.createObjectURL(b);a.download="__DOWNLOAD__";a.click();}
 prog();
 </script></body></html>"""
 
@@ -282,10 +344,13 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("cmd", choices=["generate", "sheet", "tally"])
     p.add_argument("scores", nargs="?")
+    p.add_argument("--set", choices=list(SETS), default="n33", dest="which")
     a = p.parse_args()
     if a.cmd == "tally":
         if not a.scores:
             sys.exit("tally cần đường dẫn file điểm")
-        cmd_tally(a.scores)
+        cmd_tally(a.which, a.scores)
+    elif a.cmd == "sheet":
+        cmd_sheet(a.which)
     else:
-        {"generate": cmd_generate, "sheet": cmd_sheet}[a.cmd]()
+        cmd_generate()

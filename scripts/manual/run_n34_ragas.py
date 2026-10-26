@@ -7,7 +7,8 @@ Ngày 34 — RAGAS (phần dời từ N26): Faithfulness + Answer Relevancy, jud
     .venv-eval/bin/python scripts/manual/run_n34_ragas.py run n34   # 20 message AgentOutput (3b)
     .venv-eval/bin/python scripts/manual/run_n34_ragas.py run n33   # 40 câu Pan đã chấm mù
     .venv-eval/bin/python scripts/manual/run_n34_ragas.py run n35v1|n35v2  # A/B ngữ cảnh (3b)
-    MLFLOW_TRACKING_URI=... PYTHONPATH=. .venv/bin/python scripts/manual/run_n34_ragas.py log
+    MLFLOW_TRACKING_URI=... PYTHONPATH=. .venv/bin/python scripts/manual/run_n34_ragas.py log n34  # n34 + n33
+    MLFLOW_TRACKING_URI=... PYTHONPATH=. .venv/bin/python scripts/manual/run_n34_ragas.py log n35  # A/B v1/v2
 
 Cấu hình (ghi kèm mọi con số — KHÔNG so trực tiếp với paper dùng GPT-4 làm judge):
   - Judge: qwen2.5:7b qua endpoint OpenAI-compatible của Ollama, temperature 0.
@@ -191,7 +192,7 @@ def _mean(xs: list) -> float:
     return sum(xs) / len(xs) if xs else float("nan")
 
 
-def cmd_log() -> None:
+def _mlflow():
     import os
 
     import mlflow
@@ -205,17 +206,48 @@ def cmd_log() -> None:
             "MLflow store rỗng — chạy scripts/manual/preflight_mlflow.py"
         )
     mlflow.set_experiment("Crypto_Agent_Agent_Day34")
+    return mlflow
 
-    n34 = json.loads((RES_DIR / "ragas_n34.json").read_text())
-    faith = [r["faithfulness"] for r in n34["rows"]]
-    rel = [r["relevancy_cosine"] for r in n34["rows"]]
-    nc = n34["noncommittal_flags"]
-    summary34 = {
+
+def _summary(res: dict) -> dict:
+    faith = [r["faithfulness"] for r in res["rows"]]
+    rel = [r["relevancy_cosine"] for r in res["rows"]]
+    nc = res["noncommittal_flags"]
+    return {
         "faithfulness_mean": _mean(faith),
         "relevancy_cosine_mean": _mean(rel),
         "noncommittal_rate": sum(nc) / len(nc) if nc else float("nan"),
         "n_faith_nan": sum(1 for x in faith if x is None or x != x),
     }
+
+
+def cmd_log_n35() -> None:
+    """A/B ngữ cảnh v1/v2 (3b, cùng judge/ca/phiên): 1 run mỗi phiên bản."""
+    mlflow = _mlflow()
+    for ver in ("v1", "v2"):
+        res = json.loads((RES_DIR / f"ragas_n35{ver}.json").read_text())
+        summary = _summary(res)
+        print(f"N35 ngữ cảnh {ver}:", {k: round(v, 3) for k, v in summary.items()})
+        with mlflow.start_run(run_name=f"ragas_n35_context_{ver}"):
+            mlflow.log_params(
+                {
+                    "judge": res["judge"],
+                    "embedding": res["embedding"],
+                    "ragas_version": res["ragas_version"],
+                    "relevancy": "cosine thuần, noncommittal báo riêng",
+                    "set": f"n35 A/B ngữ cảnh {ver}, qwen2.5:3b, 20 ca N33",
+                    "context_version": ver,
+                    "n": res["n"],
+                }
+            )
+            mlflow.log_metrics(summary)
+
+
+def cmd_log() -> None:
+    mlflow = _mlflow()
+
+    n34 = json.loads((RES_DIR / "ragas_n34.json").read_text())
+    summary34 = _summary(n34)
     print("N34 (3b, AgentOutput):", {k: round(v, 3) for k, v in summary34.items()})
 
     n33 = json.loads((RES_DIR / "ragas_n33.json").read_text())
@@ -262,9 +294,11 @@ def cmd_log() -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) >= 2 and sys.argv[1] == "log":
+    if sys.argv[1:] == ["log", "n34"]:
         cmd_log()
+    elif sys.argv[1:] == ["log", "n35"]:
+        cmd_log_n35()
     elif len(sys.argv) == 3 and sys.argv[1] == "run":
         cmd_run(sys.argv[2])
     else:
-        sys.exit("dùng: run n34|n33  hoặc  log")
+        sys.exit("dùng: run n34|n33|n35v1|n35v2  hoặc  log n34|n35")
