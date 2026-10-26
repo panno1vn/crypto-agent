@@ -241,3 +241,57 @@ async def test_sync_pairs_raise_khi_co_cap_loi():
         with pytest.raises(RuntimeError, match="20 cặp lỗi"):
             await ohlcv_pipeline._sync_pairs(days, "TEST")
     fake_client.close_connection.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
+# drop_unclosed_klines (2026-10-26): nến đang chạy bị ghi rồi đóng băng
+# ---------------------------------------------------------------------------
+from data_pipeline.binance.ohlcv_pipeline import drop_unclosed_klines  # noqa: E402
+
+H_MS = 3_600_000
+T14_MS = 1_792_936_800_000  # 2026-10-25 14:00 UTC — nến BNB 1h lệch thật
+
+
+def _kline_12(open_ms: int, interval_ms: int = H_MS) -> list:
+    # Đủ 12 trường như Binance trả; [6] = close_time = open + interval - 1.
+    return [open_ms, "737.7", "737.33", "737.17", "737.17", "3.321",
+            open_ms + interval_ms - 1, "0", 10, "0", "0", "0"]  # fmt: skip
+
+
+def test_drop_unclosed_bo_nen_dang_chay():
+    # DAG chạy 14:00:05 — nến 13:00 vừa đóng, nến 14:00 mới chạy 5 giây.
+    ks = [_kline_12(T14_MS - H_MS), _kline_12(T14_MS)]
+    kept = drop_unclosed_klines(ks, now_ms=T14_MS + 5_000)
+    assert [k[0] for k in kept] == [T14_MS - H_MS]
+
+
+def test_drop_unclosed_giu_nen_dong_dung_moc():
+    # close_time = 13:59:59.999 < now = 14:00:00.000 → đã đóng
+    kept = drop_unclosed_klines([_kline_12(T14_MS - H_MS)], now_ms=T14_MS)
+    assert len(kept) == 1
+
+
+def test_drop_unclosed_nen_1d_trong_ngay_bi_bo():
+    day_ms = 24 * H_MS
+    d0 = T14_MS - 14 * H_MS  # 2026-10-25 00:00 UTC
+    kept = drop_unclosed_klines(
+        [_kline_12(d0 - day_ms, day_ms), _kline_12(d0, day_ms)], now_ms=T14_MS
+    )
+    assert [k[0] for k in kept] == [d0 - day_ms]
+
+
+def test_drop_unclosed_kline_thieu_close_time_thi_raise():
+    with pytest.raises(ValueError):
+        drop_unclosed_klines([make_raw_kline()], now_ms=T14_MS)
+
+
+async def test_fetch_ohlcv_khong_tra_nen_chua_dong():
+    # Biên mạng giả lập; kiểm fetch_ohlcv THẬT SỰ gọi bộ lọc (không chỉ hàm thuần).
+    client = AsyncMock()
+    client.get_historical_klines.return_value = [
+        _kline_12(T14_MS - H_MS),
+        _kline_12(T14_MS),
+    ]
+    with patch.object(ohlcv_pipeline.time, "time", return_value=T14_MS / 1000 + 5):
+        data = await ohlcv_pipeline.fetch_ohlcv(client, "BNBUSDT", "1h", days_back=2)
+    assert [d.open_time for d in data] == [datetime(2026, 10, 25, 13, 0)]

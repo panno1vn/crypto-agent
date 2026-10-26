@@ -1,6 +1,7 @@
 import asyncio
 import math
 import os
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Awaitable, Callable, List, Optional
 
@@ -164,6 +165,35 @@ def validate_gaps(data: List[OHLCV], timeframe: str) -> List[OHLCV]:
 
 
 # ---------------------------------------------------------------------------
+# drop_unclosed_klines (2026-10-26)
+# ---------------------------------------------------------------------------
+def drop_unclosed_klines(raw_klines: List[list], now_ms: int) -> List[list]:
+    """
+    Bỏ nến CHƯA ĐÓNG (close_time >= now) khỏi kết quả Binance.
+
+    get_historical_klines trả tới hiện tại, phần tử cuối là nến đang chạy.
+    Trước 2026-10-26 nến đó được ghi rồi ON CONFLICT DO NOTHING đóng băng
+    nó: đối chiếu Binance ngày 2026-10-26, mỗi coin 90/4646 nến 1h, 22/194
+    nến 1d lệch, volume trung vị 0,5% volume thật (ghi vài giây sau khi
+    mở). Chỉ ghi nến đã đóng thì mọi dòng trong bảng là giá trị cuối cùng,
+    và nến chưa đóng sẽ được ghi ở lần sync sau.
+
+    Kline format: [6] close_time (ms) — Binance tính sẵn, không tự cộng
+    TIMEFRAME_SECONDS.
+
+    Raises:
+        ValueError: kline thiếu trường close_time.
+    """
+    closed = []
+    for k in raw_klines:
+        if len(k) < 7:
+            raise ValueError(f"kline thiếu close_time (cần ≥ 7 trường): {k}")
+        if int(k[6]) < now_ms:
+            closed.append(k)
+    return closed
+
+
+# ---------------------------------------------------------------------------
 # fetch_ohlcv
 # ---------------------------------------------------------------------------
 async def fetch_ohlcv(
@@ -183,6 +213,12 @@ async def fetch_ohlcv(
     raw_klines = await client.get_historical_klines(
         symbol=coin, interval=timeframe, start_str=start_str
     )
+    n_raw = len(raw_klines)
+    raw_klines = drop_unclosed_klines(raw_klines, now_ms=int(time.time() * 1000))
+    if n_raw != len(raw_klines):
+        logger.debug(
+            f"[FETCH] {coin} {timeframe}: bỏ {n_raw - len(raw_klines)} nến chưa đóng"
+        )
 
     parsed: List[OHLCV] = []
     skipped = 0
