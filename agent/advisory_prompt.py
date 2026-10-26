@@ -33,7 +33,11 @@ MAX_NEWS = 5
 # vai trò cả 3 mức giá BNB; đo 20 ca: 73/77 số giá LLM viết ra chép từ khối
 # "Thiết lập lệnh", quy tắc 8 trong prompt KHÔNG giảm (3b 4→6/20, 7b 12→14/20
 # câu nhắc giá). Bảng giá do bot hiển thị từ code (Pan chốt: LLM không viết giá).
-CONTEXT_VERSION = 3
+# v4 (2026-10-26 22:20, Pan chốt): điểm số (confidence, technical, sentiment)
+# thành nhãn chữ. Advisory thật #6 BTC viết "Độ tin cậy 55.6%" (= sentiment_score).
+# Thí nghiệm 20 ca (scripts/manual/run_n35_context_labels_ab.py): câu có số
+# (trừ R/R) 3b 14→3/20, 7b 20→5/20; vi phạm guardrail ngang nhau.
+CONTEXT_VERSION = 4
 _SIDE_VI = {"long": "MUA (long)", "short": "BÁN (short)"}
 
 ADVISORY_SYSTEM_PROMPT = (
@@ -57,16 +61,32 @@ ADVISORY_SYSTEM_PROMPT = (
 )
 
 
+def _level(x: float, high: str, mid: str, low: str) -> str:
+    return high if x >= 0.75 else (mid if x >= 0.5 else low)
+
+
+def _sentiment_label(alignment: Optional[float]) -> Optional[str]:
+    # sentiment_score của FinalSignal = MỨC ỦNG HỘ hướng tín hiệu ∈ [0, 1]
+    # (agent/signal_aggregator.sentiment_alignment), 0.5 = trung tính.
+    if alignment is None:
+        return None
+    if alignment > 0.55:
+        return "ủng hộ hướng tín hiệu"
+    if alignment < 0.45:
+        return "ngược hướng tín hiệu"
+    return "trung tính"
+
+
 def _signal_block(signal: FinalSignal) -> dict[str, Any]:
+    # Ngữ cảnh v4: điểm số thành NHÃN CHỮ — LLM không thấy số nên không gán
+    # sai vai trò số (bot hiển thị số chính xác từ signal_log).
     return {
         "coin": signal.coin,
         "direction": signal.direction,
-        "confidence": round(signal.confidence, 3),
+        "confidence": _level(signal.confidence, "cao", "trung bình", "thấp"),
         "should_trade": signal.should_trade,
-        "technical_score": round(signal.technical_score, 3),
-        "sentiment_score": None
-        if signal.sentiment_score is None
-        else round(signal.sentiment_score, 3),
+        "technical_score": _level(signal.technical_score, "mạnh", "vừa", "yếu"),
+        "sentiment_score": _sentiment_label(signal.sentiment_score),
         "sentiment_available": signal.sentiment_available,
         "news_status": signal.news_status,
     }

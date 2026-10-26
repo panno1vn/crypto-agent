@@ -209,3 +209,14 @@ def test_ngu_canh_v2_ghi_ket_luan_khong_giao_dich():
     assert msg.splitlines()[1].startswith(
         "Kết luận của hệ thống: KHÔNG có tín hiệu giao dịch"
     )
+
+
+def test_ngu_canh_v4_diem_so_thanh_nhan_chu():
+    # 2026-10-26: 3b viết "Độ tin cậy 55.6%" (= sentiment_score) — ngữ cảnh không
+    # còn điểm số dạng số. Toàn bộ dòng "Tín hiệu" không có chữ số nào.
+    msg = build_advisory_user_message(_signal(True), _setup(), [])
+    line = next(ln for ln in msg.splitlines() if ln.startswith("Tín hiệu: "))
+    d = json.loads(line.split(": ", 1)[1])
+    assert d["confidence"] in ("cao", "trung bình", "thấp")
+    assert d["technical_score"] in ("mạnh", "vừa", "yếu")
+    assert not any(ch.isdigit() for ch in line)
