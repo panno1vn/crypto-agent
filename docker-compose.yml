@@ -81,6 +81,10 @@ services:
       ALERT_CHANNEL: ${ALERT_CHANNEL:?Thiếu ALERT_CHANNEL trong .env (log hoặc telegram)}
       ALERT_BOT_TOKEN: ${ALERT_BOT_TOKEN:-}
       ALERT_CHAT_ID: ${ALERT_CHAT_ID:-}
+      # Heartbeat ngoài (healthchecks.io, Pan 2026-10-27): dag_monitor ping sau
+      # mỗi lượt; im quá period + grace → dịch vụ NGOÀI nhắn Pan. Bắt máy /
+      # Docker / Airflow chết — thứ mọi cảnh báo nội bộ chết theo nên không bắt được.
+      HEARTBEAT_URL: ${HEARTBEAT_URL:?Thiếu HEARTBEAT_URL trong .env (URL ping healthchecks.io)}
     ports:
       - "8081:8080"
     volumes:

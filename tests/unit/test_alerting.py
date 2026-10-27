@@ -116,3 +116,69 @@ def test_moi_dag_co_canh_bao_khi_task_do(path):
     assert all(
         found
     ), f"{path.name}: thiếu default_args['on_failure_callback'] = on_task_failure"
+
+
+# --------------------------------------------------------------------------
+# Heartbeat ngoài (HEARTBEAT_URL, healthchecks.io) — server HTTP thật trên
+# 127.0.0.1 thay cho dịch vụ ngoài (không mock requests).
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def ping_server():
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    state = {"paths": [], "status": 200}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            state["paths"].append(self.path)
+            self.send_response(state["status"])
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    state["base"] = f"http://127.0.0.1:{srv.server_port}"
+    yield state
+    srv.shutdown()
+
+
+def test_ping_heartbeat_goi_dung_url(ping_server):
+    assert alerting.ping_heartbeat(f"{ping_server['base']}/uuid-bi-mat") is True
+    assert ping_server["paths"] == ["/uuid-bi-mat"]
+
+
+def test_ping_loi_khong_raise_va_khong_lo_url_trong_log(ping_server, caplog):
+    import socket
+
+    ping_server["status"] = 500
+    assert alerting.ping_heartbeat(f"{ping_server['base']}/uuid-bi-mat") is False
+    # cổng vừa đóng → bị từ chối ngay (cổng "lạ" như 9 trong WSL lại treo tới
+    # timeout — đo 2026-10-27), vẫn không raise
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        closed_port = s.getsockname()[1]
+    assert (
+        alerting.ping_heartbeat(f"http://127.0.0.1:{closed_port}/uuid-bi-mat") is False
+    )
+    assert "(HTTPError)" in caplog.text and "(ConnectionError)" in caplog.text
+    assert "uuid-bi-mat" not in caplog.text
+
+
+def test_heartbeat_url_bat_buoc_https(monkeypatch):
+    monkeypatch.delenv("HEARTBEAT_URL", raising=False)
+    with pytest.raises(RuntimeError, match="Thiếu env HEARTBEAT_URL"):
+        alerting.ping_heartbeat()
+    monkeypatch.setenv("HEARTBEAT_URL", "http://hc-ping.com/x")
+    with pytest.raises(RuntimeError, match="https://"):
+        alerting.heartbeat_url()
+
+
+def test_dag_monitor_ping_heartbeat():
+    # thiếu dòng ping = heartbeat ngoài báo "chết" mãi dù hệ thống sống
+    src = (REPO / "dags" / "dag_monitor.py").read_text()
+    assert "ping_heartbeat(hb_url)" in src and "hb_url = heartbeat_url()" in src

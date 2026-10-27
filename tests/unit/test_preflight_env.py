@@ -19,6 +19,7 @@ FULL = {
     "POSTGRES_DB": "d",
     "LEDGER_PUBLISH": "none",
     "ALERT_CHANNEL": "log",
+    "HEARTBEAT_URL": "https://hc-ping.com/00000000-0000-0000-0000-000000000000",
 }
 
 
@@ -33,7 +34,7 @@ def env(monkeypatch, tmp_path):
 def test_du_env_thi_ok(env, capsys):
     assert preflight_env.run_checks() == []
     assert preflight_env.main() == 0
-    assert "OK (4 nhóm env)" in capsys.readouterr().out
+    assert "OK (5 nhóm env)" in capsys.readouterr().out
 
 
 def test_thieu_nhieu_nhom_thi_liet_ke_het(env, capsys):
@@ -45,7 +46,7 @@ def test_thieu_nhieu_nhom_thi_liet_ke_het(env, capsys):
     assert "POSTGRES_PORT" in errors[0] and "LEDGER_PUBLISH" in errors[1]
     assert preflight_env.main() == 1
     out = capsys.readouterr().out
-    assert "2/4 nhóm env sai" in out
+    assert "2/5 nhóm env sai" in out
     assert "5432" not in out  # không in giá trị env
 
 
@@ -74,3 +75,14 @@ def test_ledger_dir_thieu(env):
     env.delenv("LEDGER_DIR")
     [err] = preflight_env.run_checks()
     assert "Thiếu env LEDGER_DIR" in err
+
+
+def test_heartbeat_thieu_hoac_khong_https(env, capsys):
+    env.delenv("HEARTBEAT_URL")
+    [err] = preflight_env.run_checks()
+    assert "Thiếu env HEARTBEAT_URL" in err
+    env.setenv("HEARTBEAT_URL", "http://hc-ping.com/bi-mat-123")
+    [err] = preflight_env.run_checks()
+    assert "https://" in err
+    preflight_env.main()
+    assert "bi-mat-123" not in capsys.readouterr().out  # không in URL (bí mật)

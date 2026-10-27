@@ -10,7 +10,10 @@ Binance 48 giờ chỉ ở lượt phút 0-14 (mỗi giờ 1 lần,
 ~20 request). Check ĐỔI trạng thái → gửi cảnh báo (ALERT_CHANNEL); còn check
 đỏ → task ĐỎ.
 
-Env bắt buộc: STRATEGY_VERSION, ALERT_CHANNEL ("telegram" | "log").
+Mỗi lượt chạy hết (kể cả có check đỏ) ping HEARTBEAT_URL (heartbeat ngoài,
+healthchecks.io): máy / Docker / Airflow chết → hết ping → dịch vụ ngoài báo.
+
+Env bắt buộc: STRATEGY_VERSION, ALERT_CHANNEL ("telegram" | "log"), HEARTBEAT_URL.
 """
 
 from datetime import datetime, timedelta
@@ -39,6 +42,9 @@ def run_monitor():
         raise RuntimeError("Thiếu env STRATEGY_VERSION")
     if os.environ.get("ALERT_CHANNEL", "").strip() not in ("telegram", "log"):
         raise RuntimeError("ALERT_CHANNEL phải là 'telegram' hoặc 'log'")
+    from agent.alerting import heartbeat_url, ping_heartbeat
+
+    hb_url = heartbeat_url()  # thiếu / sai env → đỏ ngay, trước mọi việc
     now = datetime.now(timezone.utc).replace(tzinfo=None)
 
     async def _run():
@@ -89,6 +95,10 @@ def run_monitor():
         print(m.summarize(results))
         if changed:
             m.send_alert(m.format_alert(changed))
+        # Heartbeat ngoài = "monitor còn chạy", ping cả khi có check đỏ (đã báo
+        # ở trên). DB chết / lỗi trước dòng này → không ping → dịch vụ ngoài báo
+        # sau period + grace (healthchecks.io: 15 + 10 phút).
+        ping_heartbeat(hb_url)
         red = [r for r in results if not r.ok]
         if red:
             # AlreadyAlerted: cảnh báo đã gửi khi trạng thái đổi (ở trên);

@@ -74,6 +74,45 @@ def send_alert(message: str, channel: Optional[str] = None) -> None:
     r.raise_for_status()
 
 
+HEARTBEAT_TIMEOUT_S = 10
+
+
+def heartbeat_url() -> str:
+    """
+    HEARTBEAT_URL bắt buộc (healthchecks.io, Pan 2026-10-27): URL ping của
+    heartbeat NGOÀI — bắt máy / Docker / Airflow chết, thứ mọi cảnh báo trong
+    hệ thống chết theo. Giữ kín như token: ai có URL đều giả được "còn sống".
+    """
+    url = os.environ.get("HEARTBEAT_URL", "").strip()
+    if not url:
+        raise RuntimeError("Thiếu env HEARTBEAT_URL (URL ping healthchecks.io)")
+    if not url.startswith("https://"):
+        raise RuntimeError("HEARTBEAT_URL phải bắt đầu bằng https://")
+    return url
+
+
+def ping_heartbeat(url: Optional[str] = None) -> bool:
+    """
+    Báo dịch vụ ngoài "monitor còn chạy" — KHÔNG phải "mọi check xanh" (check
+    đỏ đã có tin riêng). Ping lỗi → log, KHÔNG raise: không nhận ping quá
+    period + grace thì dịch vụ ngoài tự báo, đó chính là tiếng báo động; raise
+    ở đây chỉ thêm một tin trùng qua kênh có thể cũng đang hỏng (mạng).
+    Log CHỈ tên lớp lỗi: message của requests chứa URL (bí mật).
+    """
+    url = url or heartbeat_url()
+    import requests
+
+    try:
+        requests.get(url, timeout=HEARTBEAT_TIMEOUT_S).raise_for_status()
+        return True
+    except requests.RequestException as e:
+        logger.warning(
+            f"[HEARTBEAT] ping lỗi ({type(e).__name__}) — dịch vụ ngoài sẽ báo "
+            "nếu kéo dài quá period + grace"
+        )
+        return False
+
+
 def redact(text: str) -> str:
     return _DSN_SECRET.sub(r"\1:***@", text)
 
