@@ -16,6 +16,8 @@ from datetime import datetime, timedelta
 from airflow import DAG
 from airflow.operators.python import PythonOperator
 
+from agent.alerting import on_task_failure
+
 
 def run_monitor():
     import asyncio
@@ -86,12 +88,18 @@ def run_monitor():
             m.send_alert(m.format_alert(changed))
         red = [r for r in results if not r.ok]
         if red:
-            raise RuntimeError("; ".join(f"{r.name}: {r.detail}" for r in red))
+            # AlreadyAlerted: cảnh báo đã gửi khi trạng thái đổi (ở trên);
+            # on_task_failure bỏ qua để không lặp lại mỗi 15 phút.
+            from agent.alerting import AlreadyAlerted
+
+            raise AlreadyAlerted("; ".join(f"{r.name}: {r.detail}" for r in red))
 
     asyncio.run(_run())
 
 
 default_args = {
+    # task đỏ hẳn → báo qua kênh cảnh báo, không cần DB (sự cố 2026-10-27)
+    "on_failure_callback": on_task_failure,
     "owner": "pan",
     "depends_on_past": False,
     "email_on_failure": False,

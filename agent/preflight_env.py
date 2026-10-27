@@ -24,8 +24,8 @@ import sys
 from pathlib import Path
 from typing import Callable
 
+from agent.alerting import alert_config
 from agent.ledger_publish import publish_config
-from agent.monitor import alert_config
 from rag.config import get_db_dsn
 
 
@@ -47,7 +47,7 @@ def ledger_dir_writable() -> Path:
 CHECKS: tuple[tuple[str, Callable[[], object]], ...] = (
     ("Postgres (rag.config.get_db_dsn)", get_db_dsn),
     ("Công bố hash ngày (agent.ledger_publish.publish_config)", publish_config),
-    ("Kênh cảnh báo (agent.monitor.alert_config)", alert_config),
+    ("Kênh cảnh báo (agent.alerting.alert_config)", alert_config),
     ("Thư mục hash ngày (LEDGER_DIR ghi được)", ledger_dir_writable),
 )
 

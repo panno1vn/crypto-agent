@@ -9,6 +9,8 @@ from datetime import datetime
 from airflow import DAG
 from airflow.operators.python import PythonOperator
 
+from agent.alerting import on_task_failure
+
 
 def run_pipeline():
     import asyncio
@@ -44,6 +46,8 @@ def run_pipeline():
 
 with DAG(
     "dag_calculate_indicators",
+    # task đỏ hẳn → báo qua kênh cảnh báo, không cần DB (sự cố 2026-10-27)
+    default_args={"on_failure_callback": on_task_failure},
     schedule_interval=None,
     start_date=datetime(2024, 1, 1),
     catchup=False,

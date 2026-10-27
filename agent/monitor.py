@@ -10,13 +10,13 @@ Ngưỡng là đề xuất ban đầu — chỉnh sau đợt chạy 48 giờ (đ
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any
 
 from sqlalchemy import and_, func, select, text
 
+from agent.alerting import alert_config, send_alert  # noqa: F401
 from data_pipeline.logger import get_logger
 from data_pipeline.models import (
     Advisory,
@@ -250,46 +250,6 @@ async def save_and_diff(
 def format_alert(changed: list[CheckResult]) -> str:
     lines = [("✅ " if r.ok else "🔴 ") + f"{r.name}: {r.detail}" for r in changed]
     return "[crypto-agent] giám sát\n" + "\n".join(lines)
-
-
-def alert_config(
-    channel: Optional[str] = None,
-) -> tuple[str, Optional[str], Optional[str]]:
-    """
-    ALERT_CHANNEL bắt buộc: "telegram" (ALERT_BOT_TOKEN + ALERT_CHAT_ID) hoặc
-    "log" (chỉ ghi log — chọn TƯỜNG MINH khi chưa có bot, không phải default ngầm).
-    Tách khỏi send_alert để agent/preflight_env kiểm được lúc khởi động, không
-    đợi tới lần cảnh báo đầu tiên mới lộ cấu hình sai.
-    """
-    channel = channel or os.environ.get("ALERT_CHANNEL", "").strip()
-    if channel == "log":
-        return channel, None, None
-    if channel != "telegram":
-        raise RuntimeError(
-            f"ALERT_CHANNEL phải là 'telegram' hoặc 'log', nhận {channel!r}"
-        )
-    token = os.environ.get("ALERT_BOT_TOKEN", "").strip()
-    chat = os.environ.get("ALERT_CHAT_ID", "").strip()
-    if not token or not chat:
-        raise RuntimeError(
-            "ALERT_CHANNEL=telegram cần ALERT_BOT_TOKEN và ALERT_CHAT_ID"
-        )
-    return channel, token, chat
-
-
-def send_alert(message: str, channel: Optional[str] = None) -> None:
-    channel, token, chat = alert_config(channel)
-    if channel == "log":
-        logger.warning(f"[ALERT] {message}")
-        return
-    import requests
-
-    r = requests.post(
-        f"https://api.telegram.org/bot{token}/sendMessage",
-        json={"chat_id": chat, "text": message},
-        timeout=20,
-    )
-    r.raise_for_status()
 
 
 def summarize(results: list[CheckResult]) -> dict[str, Any]:

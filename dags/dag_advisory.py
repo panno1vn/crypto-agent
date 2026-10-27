@@ -22,6 +22,8 @@ from datetime import datetime, timedelta
 from airflow import DAG
 from airflow.operators.python import PythonOperator
 
+from agent.alerting import on_task_failure
+
 
 def _strategy_version() -> str:
     import os
@@ -101,6 +103,8 @@ def run_explain_signals(data_interval_end=None, **_):
 
 
 default_args = {
+    # task đỏ hẳn → báo qua kênh cảnh báo, không cần DB (sự cố 2026-10-27)
+    "on_failure_callback": on_task_failure,
     "owner": "pan",
     "depends_on_past": False,
     "email_on_failure": False,

@@ -42,6 +42,8 @@ from datetime import datetime, timedelta
 from airflow import DAG
 from airflow.operators.python import PythonOperator
 
+from agent.alerting import on_task_failure
+
 # 30 phút theo roadmap gốc. Không dày hơn dag_sentiment_pipeline (10
 # phút) vì embed (mpnet, ~50ms/tin) chậm hơn PhoBERT (~14.5ms/tin) khá
 # nhiều — 2 model transformer cùng lúc trên CPU WSL2 là rủi ro RAM thật,
@@ -83,6 +85,8 @@ def run_embed_messages():
 
 with DAG(
     "dag_embed_messages",
+    # task đỏ hẳn → báo qua kênh cảnh báo, không cần DB (sự cố 2026-10-27)
+    default_args={"on_failure_callback": on_task_failure},
     schedule_interval=SCHEDULE_INTERVAL,
     start_date=datetime(2024, 1, 1),
     catchup=False,

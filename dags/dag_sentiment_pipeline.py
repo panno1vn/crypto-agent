@@ -25,6 +25,8 @@ from datetime import datetime
 from airflow import DAG
 from airflow.operators.python import PythonOperator
 
+from agent.alerting import on_task_failure
+
 # 10 phút — đủ nhanh để sentiment không trễ quá lâu so với lúc message
 # vào DB, không dày tới mức tranh chấp CPU với DAG khác (indicators
 # chạy mỗi giờ). Điều chỉnh nếu cần — không có ràng buộc cứng nào.
@@ -74,6 +76,8 @@ def run_sentiment_pipeline():
 
 with DAG(
     "dag_sentiment_pipeline",
+    # task đỏ hẳn → báo qua kênh cảnh báo, không cần DB (sự cố 2026-10-27)
+    default_args={"on_failure_callback": on_task_failure},
     schedule_interval=SCHEDULE_INTERVAL,
     start_date=datetime(2024, 1, 1),
     catchup=False,

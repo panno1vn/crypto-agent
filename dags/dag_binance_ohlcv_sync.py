@@ -4,6 +4,8 @@ from datetime import datetime, timedelta
 from airflow import DAG
 from airflow.operators.python import PythonOperator
 
+from agent.alerting import on_task_failure
+
 
 def run_binance_sync():
     """
@@ -30,6 +32,8 @@ def run_binance_sync():
 
 
 default_args = {
+    # task đỏ hẳn → báo qua kênh cảnh báo, không cần DB (sự cố 2026-10-27)
+    "on_failure_callback": on_task_failure,
     "owner": "pan",
     "depends_on_past": False,
     "email_on_failure": False,
