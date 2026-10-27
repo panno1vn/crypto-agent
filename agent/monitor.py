@@ -252,27 +252,38 @@ def format_alert(changed: list[CheckResult]) -> str:
     return "[crypto-agent] giám sát\n" + "\n".join(lines)
 
 
-def send_alert(message: str, channel: Optional[str] = None) -> None:
+def alert_config(
+    channel: Optional[str] = None,
+) -> tuple[str, Optional[str], Optional[str]]:
     """
     ALERT_CHANNEL bắt buộc: "telegram" (ALERT_BOT_TOKEN + ALERT_CHAT_ID) hoặc
     "log" (chỉ ghi log — chọn TƯỜNG MINH khi chưa có bot, không phải default ngầm).
+    Tách khỏi send_alert để agent/preflight_env kiểm được lúc khởi động, không
+    đợi tới lần cảnh báo đầu tiên mới lộ cấu hình sai.
     """
     channel = channel or os.environ.get("ALERT_CHANNEL", "").strip()
     if channel == "log":
-        logger.warning(f"[ALERT] {message}")
-        return
+        return channel, None, None
     if channel != "telegram":
         raise RuntimeError(
             f"ALERT_CHANNEL phải là 'telegram' hoặc 'log', nhận {channel!r}"
         )
-    import requests
-
     token = os.environ.get("ALERT_BOT_TOKEN", "").strip()
     chat = os.environ.get("ALERT_CHAT_ID", "").strip()
     if not token or not chat:
         raise RuntimeError(
             "ALERT_CHANNEL=telegram cần ALERT_BOT_TOKEN và ALERT_CHAT_ID"
         )
+    return channel, token, chat
+
+
+def send_alert(message: str, channel: Optional[str] = None) -> None:
+    channel, token, chat = alert_config(channel)
+    if channel == "log":
+        logger.warning(f"[ALERT] {message}")
+        return
+    import requests
+
     r = requests.post(
         f"https://api.telegram.org/bot{token}/sendMessage",
         json={"chat_id": chat, "text": message},
