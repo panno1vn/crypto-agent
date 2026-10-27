@@ -405,6 +405,31 @@ class BotPushCursor(Base):
     updated_at = Column(DateTime, nullable=False)  # naive UTC
 
 
+# Tên dòng nhịp của vòng đẩy tin — bot ghi, dag_monitor đọc. Để ở đây vì cả
+# hai đều import models (Airflow không import được bot/: kéo python-telegram-bot).
+BOT_HEARTBEAT_PUSH = "push"
+
+
+class BotHeartbeat(Base):
+    """
+    Nhịp sống của bot (2026-10-27): vòng đẩy tin ghi mỗi 60 s, dag_monitor báo
+    đỏ khi nhịp cũ (bot chết / không tới được DB), vòng lỗi liên tục, hoặc có tin
+    gửi lỗi gần đây. Bot chạy ngoài Airflow nên on_failure_callback không phủ.
+    Bảng thường, cập nhật được; một dòng mỗi luồng (name).
+    """
+
+    __tablename__ = "bot_heartbeat"
+
+    name = Column(String(50), primary_key=True)
+    started_at = Column(DateTime, nullable=False)  # naive UTC, tiến trình bot khởi động
+    beat_at = Column(DateTime, nullable=False)  # vòng gần nhất, kể cả vòng lỗi
+    last_ok_at = Column(DateTime, nullable=True)  # vòng gần nhất chạy hết không lỗi
+    # CHỈ tên lớp exception: message của lỗi DB có thể chứa SQL/tham số
+    last_error = Column(String(100), nullable=True)
+    failed_sends = Column(BigInteger, nullable=False)  # cộng dồn, không tính chặn bot
+    last_failed_at = Column(DateTime, nullable=True)
+
+
 class MonitorState(Base):
     """Trạng thái gần nhất của từng check giám sát — chỉ cảnh báo khi ĐỔI trạng thái."""
 
