@@ -30,3 +30,15 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    # Xoay vòng log (Pan 2026-10-27): json-file mặc định KHÔNG giới hạn → chạy
+    # 24/7 thì đầy đĩa. Đo 2026-10-27: 4 dòng / 47 phút lúc bình thường; xấu
+    # nhất (DB chết) push_loop ghi 1 traceback / 60 s ≈ 10-20 MB/ngày (ước
+    # lượng) → trần 30 MB giữ được ~1,5-2 ngày lúc đó. Log có thể chứa
+    # telegram_user_id (bot/push.py khi gửi lỗi). Xóa theo yêu cầu (điều 8
+    # DISCLAIMER): DELETE dòng bot_users; `docker logs crypto_bot | grep -c <id>`
+    # > 0 thì `up -d --force-recreate bot` (xóa container = xóa log của nó).
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
