@@ -80,22 +80,41 @@ CHROMA_UPSERT_BATCH: int = int(os.getenv("CHROMA_UPSERT_BATCH", "500"))
 # ---------------------------------------------------------------------------
 # PostgreSQL
 # ---------------------------------------------------------------------------
+DB_ENV_VARS = (
+    "POSTGRES_USER",
+    "POSTGRES_PASSWORD",
+    "POSTGRES_HOST",
+    "POSTGRES_PORT",
+    "POSTGRES_DB",
+)
+
+
 def get_db_dsn() -> str:
     """
-    Dựng DSN Postgres từ các biến môi trường rời rạc trong .env.
+    Dựng DSN Postgres từ 5 biến môi trường rời rạc — NGUỒN DSN DUY NHẤT của
+    repo (DAG, script, alembic, ohlcv_pipeline đều gọi hàm này).
 
-    Giữ đúng pattern đang dùng ở `historical_scraper.main()` và
-    `realtime_listener.main()` để không phát sinh nguồn sự thật thứ hai.
+    Cả 5 biến BẮT BUỘC (nợ #18, 2026-10-26). Trước đây HOST/PORT/DB có
+    default localhost/5432/crypto_agent: trong container mà quên đặt
+    POSTGRES_HOST thì DSN trỏ về chính container — lỗi kết nối khó hiểu,
+    hoặc tệ hơn là ghi nhầm DB khác cùng tên. Thiếu → RuntimeError nêu đủ
+    tên biến thiếu. Gọi lúc chạy (không ở module level) để import không cần env.
 
     Returns:
         Chuỗi DSN dạng postgresql://user:pass@host:port/dbname
     """
+    values = {k: (os.environ.get(k) or "").strip() for k in DB_ENV_VARS}
+    missing = [k for k, v in values.items() if not v]
+    if missing:
+        raise RuntimeError(f"Thiếu env Postgres bắt buộc: {', '.join(missing)}")
+    if not values["POSTGRES_PORT"].isdigit():
+        raise RuntimeError(
+            f"POSTGRES_PORT phải là số, nhận {values['POSTGRES_PORT']!r}"
+        )
     return (
-        f"postgresql://{os.environ['POSTGRES_USER']}"
-        f":{os.environ['POSTGRES_PASSWORD']}"
-        f"@{os.environ.get('POSTGRES_HOST', 'localhost')}"
-        f":{os.environ.get('POSTGRES_PORT', '5432')}"
-        f"/{os.environ.get('POSTGRES_DB', 'crypto_agent')}"
+        f"postgresql://{values['POSTGRES_USER']}:{values['POSTGRES_PASSWORD']}"
+        f"@{values['POSTGRES_HOST']}:{values['POSTGRES_PORT']}"
+        f"/{values['POSTGRES_DB']}"
     )
 
 

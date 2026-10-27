@@ -2,16 +2,18 @@ import asyncio
 import math
 import os
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Awaitable, Callable, List, Optional
 
 from binance import AsyncClient
 from dotenv import load_dotenv
 from pydantic import BaseModel, ValidationInfo, field_validator
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from data_pipeline.logger import get_logger  # FIX 4: dùng logger tập trung
+from data_pipeline.models import TIMEFRAME_DURATION
+from rag.config import get_db_dsn
 
 # ---------------------------------------------------------------------------
 # Setup môi trường
@@ -24,25 +26,26 @@ logger = get_logger(__name__)
 BINANCE_API_KEY = os.getenv("BINANCE_API_KEY")
 BINANCE_SECRET = os.getenv("BINANCE_SECRET")
 
-DB_USER = os.getenv("POSTGRES_USER", "postgres")
-DB_PASS = os.getenv("POSTGRES_PASSWORD", "postgres")
-DB_HOST = os.getenv("POSTGRES_HOST", "localhost")
-DB_PORT = os.getenv("POSTGRES_PORT", "5432")
-DB_NAME = os.getenv("POSTGRES_DB", "crypto_agent")
+# Nợ #18 (2026-10-26): engine tạo LƯỜI, DSN từ rag.config.get_db_dsn (thiếu
+# POSTGRES_* → raise). Trước đây engine tạo ở module level với default
+# postgres/postgres@localhost — import module (kể cả unit test, reconcile,
+# dag_monitor chỉ cần TIMEFRAMES) cũng dựng engine; thiếu env thì âm thầm trỏ
+# localhost. Giờ import không cần env; lần đầu chạm DB mới đọc env.
+_engine_cache: Optional[AsyncEngine] = None
 
-DATABASE_URL = f"postgresql+asyncpg://{DB_USER}:{DB_PASS}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
-engine = create_async_engine(DATABASE_URL, echo=False)
+
+def _engine() -> AsyncEngine:
+    global _engine_cache
+    if _engine_cache is None:
+        _engine_cache = create_async_engine(
+            get_db_dsn().replace("postgresql://", "postgresql+asyncpg://", 1),
+            echo=False,
+        )
+    return _engine_cache
+
 
 TIMEFRAMES = ["15m", "1h", "4h", "1d"]
 COINS = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT"]
-
-# Số giây của mỗi timeframe — dùng để detect gap
-TIMEFRAME_SECONDS = {
-    "15m": 15 * 60,
-    "1h": 60 * 60,
-    "4h": 4 * 60 * 60,
-    "1d": 24 * 60 * 60,
-}
 
 # Số dòng INSERT trong 1 transaction — tránh transaction quá lớn (FIX 5)
 INSERT_CHUNK_SIZE = 2000
@@ -149,8 +152,9 @@ def validate_gaps(data: List[OHLCV], timeframe: str) -> List[OHLCV]:
     if len(data) < 2:
         return data
 
-    tf_seconds = TIMEFRAME_SECONDS[timeframe]
-    max_allowed_gap = timedelta(seconds=tf_seconds * 2.5)
+    # Dùng chung TIMEFRAME_DURATION (data_pipeline/models.py) — bỏ bảng
+    # TIMEFRAME_SECONDS trùng lặp (nợ #18): 2 bảng độ dài khung có thể lệch.
+    max_allowed_gap = TIMEFRAME_DURATION[timeframe] * 2.5
 
     for i in range(1, len(data)):
         time_diff = data[i].open_time - data[i - 1].open_time
@@ -179,7 +183,7 @@ def drop_unclosed_klines(raw_klines: List[list], now_ms: int) -> List[list]:
     và nến chưa đóng sẽ được ghi ở lần sync sau.
 
     Kline format: [6] close_time (ms) — Binance tính sẵn, không tự cộng
-    TIMEFRAME_SECONDS.
+    TIMEFRAME_DURATION.
 
     Raises:
         ValueError: kline thiếu trường close_time.
@@ -269,7 +273,7 @@ async def bulk_insert_ohlcv(data: List[OHLCV]) -> None:
         chunk = data[chunk_start : chunk_start + INSERT_CHUNK_SIZE]
         values = [item.model_dump() for item in chunk]
 
-        async with engine.begin() as conn:
+        async with _engine().begin() as conn:
             await conn.execute(insert_query, values)
 
         logger.debug(
@@ -312,7 +316,7 @@ async def get_last_open_time(coin: str, timeframe: str) -> Optional[datetime]:
     query = text(
         "SELECT max(open_time) FROM ohlcv WHERE coin = :coin AND timeframe = :tf"
     )
-    async with engine.connect() as conn:
+    async with _engine().connect() as conn:
         result = await conn.execute(query, {"coin": coin, "tf": timeframe})
         return result.scalar_one_or_none()
 
@@ -370,7 +374,8 @@ async def _sync_pairs(
 
     finally:
         await client.close_connection()
-        await engine.dispose()
+        if _engine_cache is not None:
+            await _engine_cache.dispose()
         logger.info(
             f"[{label}] Hoàn thành. "
             f"Thành công: {success_count} | Lỗi: {len(failed)} "

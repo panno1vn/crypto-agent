@@ -234,7 +234,7 @@ async def test_sync_pairs_raise_khi_co_cap_loi():
     ), patch.object(
         ohlcv_pipeline, "fetch_ohlcv", new=AsyncMock(side_effect=OSError("mạng"))
     ), patch.object(
-        ohlcv_pipeline, "engine", new=AsyncMock()
+        ohlcv_pipeline, "_engine", new=lambda: AsyncMock()
     ), patch.object(
         ohlcv_pipeline.asyncio, "sleep", new=AsyncMock()
     ):

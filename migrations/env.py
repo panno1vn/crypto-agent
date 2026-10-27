@@ -1,5 +1,4 @@
 import asyncio
-import os
 from logging.config import fileConfig
 
 from alembic import context
@@ -13,26 +12,19 @@ load_dotenv()
 
 # 2. Import Base class
 from data_pipeline.models import Base  # noqa: E402
+from rag.config import get_db_dsn  # noqa: E402
 
 # this is the Alembic Config object
 config = context.config
 
-# 3. construc DATABASE_URL dynamic  from env variable
-db_user = os.getenv("POSTGRES_USER")
-db_password = os.getenv("POSTGRES_PASSWORD")
-db_host = os.getenv("POSTGRES_HOST", "localhost")
-db_port = os.getenv("POSTGRES_PORT", "5432")
-db_name = os.getenv("POSTGRES_DB", "crypto_agent")
+# 3. DATABASE_URL từ get_db_dsn — cả 5 POSTGRES_* bắt buộc (nợ #18): thiếu
+# POSTGRES_DB trước đây âm thầm migrate DB "crypto_agent" (có thể không phải
+# DB Pan định chạy).
+DATABASE_URL = get_db_dsn().replace("postgresql://", "postgresql+asyncpg://", 1)
 
-if not db_user or not db_password:
-    raise ValueError("ERROR")
-
-DATABASE_URL = (
-    f"postgresql+asyncpg://{db_user}:{db_password}@{db_host}:{db_port}/{db_name}"
-)
-
-# 4. overwrite sqlalchemy.url in config of Alembic
-config.set_main_option("sqlalchemy.url", DATABASE_URL)
+# 4. overwrite sqlalchemy.url in config of Alembic. set_main_option nội suy
+# kiểu ConfigParser: '%' trong mật khẩu phải nhân đôi.
+config.set_main_option("sqlalchemy.url", DATABASE_URL.replace("%", "%%"))
 
 # Interpret the config file for Python logging.
 if config.config_file_name is not None:

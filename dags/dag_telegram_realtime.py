@@ -39,17 +39,15 @@ def run_telegram_sync():
         DatabaseWriter,
         scrape_channel_history,
     )
+    from rag.config import get_db_dsn
 
     load_dotenv()
 
     API_ID = int(os.environ["TELEGRAM_API_ID"])
     API_HASH = os.environ["TELEGRAM_API_HASH"]
-    DB_DSN = (
-        f"postgresql://{os.environ['POSTGRES_USER']}:{os.environ['POSTGRES_PASSWORD']}"
-        f"@{os.environ.get('POSTGRES_HOST', 'localhost')}"
-        f":{os.environ.get('POSTGRES_PORT', '5432')}"
-        f"/{os.environ.get('POSTGRES_DB', 'crypto_agent')}"
-    )
+    # Nợ #18: thiếu POSTGRES_* → raise (trước đây default localhost — trong
+    # container là chính container airflow, không phải Postgres).
+    DB_DSN = get_db_dsn()
 
     async def _sync():
         conn = await asyncpg.connect(DB_DSN)

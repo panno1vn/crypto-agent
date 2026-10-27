@@ -34,10 +34,14 @@ services:
       AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
       AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:-}
       PYTHONPATH: /opt/airflow
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB:-crypto_agent}
+      # Nợ #18: bắt buộc, không default ngầm (rag/config.get_db_dsn cũng raise).
+      POSTGRES_USER: ${POSTGRES_USER:?Thiếu POSTGRES_USER trong .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Thiếu POSTGRES_PASSWORD trong .env}
+      POSTGRES_DB: ${POSTGRES_DB:?Thiếu POSTGRES_DB trong .env}
+      # Mạng nội bộ compose: tên service + cổng TRONG container (không phải
+      # localhost / cổng map ra host như .env của script chạy trong WSL).
       POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
       TELEGRAM_API_ID: ${TELEGRAM_API_ID}
       TELEGRAM_API_HASH: ${TELEGRAM_API_HASH}
       SENTIMENT_ENGAGEMENT_SCALE: "40"

@@ -12,22 +12,18 @@ from airflow.operators.python import PythonOperator
 
 def run_pipeline():
     import asyncio
-    import os
 
     from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
     from sqlalchemy.orm import sessionmaker
 
     from data_pipeline.logger import get_logger
+    from rag.config import get_db_dsn
     from technical_analysis.indicator_pipeline import calculate_and_save_all
 
     logger = get_logger(__name__)
 
-    DB_DSN = (
-        f"postgresql+asyncpg://{os.environ['POSTGRES_USER']}:{os.environ['POSTGRES_PASSWORD']}"
-        f"@{os.environ.get('POSTGRES_HOST', 'postgres')}"
-        f":{os.environ.get('POSTGRES_PORT', '5432')}"
-        f"/{os.environ.get('POSTGRES_DB', 'crypto_agent')}"
-    )
+    # Nợ #18: thiếu POSTGRES_* → raise (không default 'postgres'/5432/crypto_agent)
+    DB_DSN = get_db_dsn().replace("postgresql://", "postgresql+asyncpg://", 1)
 
     async def _run():
         engine = create_async_engine(DB_DSN)
