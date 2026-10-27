@@ -80,8 +80,16 @@ async def check_ohlcv(session, now: datetime, coins) -> CheckResult:
         c: latest.get(c) for c in coins if (latest.get(c) or datetime.min) < expected
     }
     if stale:
-        return CheckResult("ohlcv_fresh", False, f"nến 1h cuối < {expected}: {stale}")
-    return CheckResult("ohlcv_fresh", True, f"nến 1h cuối ≥ {expected}")
+        # detail đi thẳng vào tin Telegram: không in repr của datetime
+        last = ", ".join(
+            f"{c} {t:%d/%m %H:%M}" if t else f"{c} chưa có" for c, t in stale.items()
+        )
+        return CheckResult(
+            "ohlcv_fresh", False, f"nến 1h cuối < {expected:%Y-%m-%d %H:%M} UTC: {last}"
+        )
+    return CheckResult(
+        "ohlcv_fresh", True, f"nến 1h cuối ≥ {expected:%Y-%m-%d %H:%M} UTC"
+    )
 
 
 def check_reconcile(summary: dict[str, int], since: datetime) -> CheckResult:

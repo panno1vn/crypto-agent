@@ -63,6 +63,10 @@ async def test_ohlcv_fresh(factory):
         await s.commit()
         r = await m.check_ohlcv(s, NOW, COINS)  # 13:40 → cần nến mở 12:00
         assert not r.ok and "ETHUSDT" in r.detail and "BTCUSDT" not in r.detail
+        # detail đi vào tin Telegram: giờ đọc được, không phải repr datetime
+        assert r.detail == "nến 1h cuối < 2026-10-26 12:00 UTC: ETHUSDT 26/10 11:00"
+        r = await m.check_ohlcv(s, NOW, ("BTCUSDT", "SOLUSDT"))
+        assert r.detail.endswith("SOLUSDT chưa có")
         r = await m.check_ohlcv(
             s, datetime(2026, 10, 26, 13, 10), COINS
         )  # trước :15 → 11:00 đủ
