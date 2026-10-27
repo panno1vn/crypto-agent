@@ -83,8 +83,13 @@ def test_enrich_chua_du_cac_field():
     viết trước quyết định này nên assert nhầm cả 2 field vẫn còn trong
     text — sửa lại Ngày 24 sau khi chạy full suite lộ ra lỗi.
     """
+    # 2026-10-27: truyền TƯỜNG MINH cấu hình production (compose đặt cả 2 =
+    # false). Bản trước dựa vào .env của máy Pan qua default của rag.config
+    # (ENRICH_INCLUDE_TIME mặc định "true") → đỏ ở worktree/cloud không có .env.
     msg = make_msg()
-    text = enrich_message_for_embedding(msg)
+    text = enrich_message_for_embedding(
+        msg, include_time=False, include_engagement=False
+    )
     assert "[Channel: bitcoin_vietnam_news]" in text
     assert "[Coins: BTC]" in text
     assert "Cá voi đang gom BTC" in text
