@@ -1,0 +1,29 @@
+# Dockerfile.bot — container RIÊNG cho bot Telegram (docs/MVP_DESIGN.md §3.6).
+#
+# Image nhẹ: chỉ requirements-bot.txt (không torch / airflow) → build được cho
+# linux/arm64 (EC2 t4g) và amd64 từ cùng file:
+#   docker buildx build --platform linux/arm64 -f Dockerfile.bot .
+# Long polling: KHÔNG EXPOSE cổng nào.
+#
+# Chỉ chép đúng các file bot cần từ data_pipeline/ (models, symbols, logger):
+# nếu bot lỡ import thêm module khác (vd data_pipeline.binance), image này
+# fail NGAY lúc khởi động thay vì âm thầm kéo phụ thuộc nặng vào.
+FROM python:3.11-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /app
+COPY requirements-bot.txt /app/requirements-bot.txt
+RUN pip install --no-cache-dir -r /app/requirements-bot.txt && pip check
+
+COPY data_pipeline/__init__.py data_pipeline/models.py data_pipeline/symbols.py \
+     data_pipeline/logger.py /app/data_pipeline/
+COPY bot/ /app/bot/
+
+# Không chạy bằng root. logger ghi logs/pipeline.log dưới /app.
+RUN useradd --create-home --uid 10001 bot && mkdir -p /app/logs && chown -R bot /app
+USER bot
+
+CMD ["python", "-m", "bot"]

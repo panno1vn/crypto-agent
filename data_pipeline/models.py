@@ -381,6 +381,21 @@ class BotUser(Base):
     updated_at = Column(DateTime, nullable=False)
 
 
+class BotPushCursor(Base):
+    """
+    Mốc đẩy tin của bot (MVP_DESIGN §3.6): id advisories lớn nhất đã xử lý.
+    Một dòng mỗi luồng đẩy (name, vd "advisories"); bảng thường, cập nhật được.
+    Lưu trong DB (không phải biến trong RAM) để bot khởi động lại không gửi
+    lại toàn bộ lịch sử và không bỏ sót tin giữa hai lần chạy.
+    """
+
+    __tablename__ = "bot_push_cursor"
+
+    name = Column(String(50), primary_key=True)
+    last_advisory_id = Column(BigInteger, nullable=False)
+    updated_at = Column(DateTime, nullable=False)  # naive UTC
+
+
 class MonitorState(Base):
     """Trạng thái gần nhất của từng check giám sát — chỉ cảnh báo khi ĐỔI trạng thái."""
 

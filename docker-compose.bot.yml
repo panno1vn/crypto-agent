@@ -1,0 +1,32 @@
+# docker-compose.bot.yml — service bot Telegram, file RIÊNG (docs/MVP_DESIGN.md §3.6).
+#
+# Dùng: docker compose -f docker-compose.yml -f docker-compose.bot.yml up -d --build bot
+#
+# Vì sao không thêm vào docker-compose.yml chính: `${TELEGRAM_BOT_TOKEN:?}` sẽ
+# làm MỌI lệnh compose (kể cả chỉ restart airflow) dừng khi .env chưa có token
+# bot. Tách file → stack chính chạy như cũ; bật bot là chọn tường minh.
+#
+# Env bắt buộc (thiếu → compose dừng; bot/config.py cũng raise lần nữa):
+#   TELEGRAM_BOT_TOKEN, BOT_STRATEGY_VERSION (v1.0-dev trước 16/11), POSTGRES_*.
+# CHỈ MỘT tiến trình được long-poll một token: chạy bot ở local và AWS cùng
+# lúc → Telegram trả lỗi Conflict.
+services:
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile.bot
+    container_name: crypto_bot
+    restart: always
+    environment:
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Thiếu TELEGRAM_BOT_TOKEN trong .env (token từ BotFather)}
+      BOT_STRATEGY_VERSION: ${BOT_STRATEGY_VERSION:?Thiếu BOT_STRATEGY_VERSION trong .env (v1.0-dev trước 16/11)}
+      POSTGRES_USER: ${POSTGRES_USER:?Thiếu POSTGRES_USER trong .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Thiếu POSTGRES_PASSWORD trong .env}
+      POSTGRES_DB: ${POSTGRES_DB:?Thiếu POSTGRES_DB trong .env}
+      # Mạng nội bộ compose: tên service + cổng trong container (không phải
+      # localhost / cổng map ra host).
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+    depends_on:
+      postgres:
+        condition: service_healthy

@@ -1,0 +1,200 @@
+"""
+bot/app.py
+
+Bot Telegram cho closed beta (docs/MVP_DESIGN.md §3.6; D1, M4 Pan duyệt
+2026-10-26). python-telegram-bot 21.x, long polling — KHÔNG webhook, không mở
+cổng inbound.
+
+Lệnh: /start (giới thiệu + điều khoản) → /dongy (ghi consent_at + sha256 điều
+khoản) → /tinhieu [coin] · /theodoi · /ketqua · /cachhoatdong. Chưa đồng ý
+thì không trả tín hiệu / kết quả. Chỉ hiển thị sổ của BOT_STRATEGY_VERSION.
+
+Chạy: python -m bot   (env bắt buộc: xem bot/config.py)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import signal
+from typing import Any, Optional
+
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from telegram import Update
+from telegram.error import Forbidden
+from telegram.ext import (
+    Application,
+    ApplicationBuilder,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
+
+from bot import db, texts
+from bot.config import BOT_COINS, BotSettings, load_settings
+from bot.format import compute_stats, format_results, format_signal, format_summary
+from bot.logic import CoinArgError, has_consent, parse_coin_arg
+from bot.push import UserBlocked, push_loop, utc_now
+from data_pipeline.logger import get_logger
+
+logger = get_logger(__name__)
+
+COMMANDS_HINT = (
+    "Lệnh: /start · /dongy · /tinhieu [coin] · /theodoi · /ketqua · /cachhoatdong"
+)
+ERROR_REPLY = "Có lỗi khi xử lý lệnh, đã ghi log. Bạn thử lại sau ít phút nhé."
+
+
+class BotHandlers:
+    """Handler giữ settings + session_factory (không dùng biến toàn cục)."""
+
+    def __init__(self, settings: BotSettings, session_factory) -> None:
+        self.settings = settings
+        self.sf = session_factory
+        self.consent_sha = texts.disclaimer_sha256()
+
+    async def _reply(self, update: Update, text: str) -> None:
+        await update.effective_message.reply_text(text)
+
+    async def _consented(self, update: Update) -> bool:
+        async with self.sf() as s:
+            user = await db.get_user(s, update.effective_user.id)
+        if has_consent(user, self.consent_sha):
+            return True
+        await self._reply(update, texts.NEED_CONSENT)
+        return False
+
+    async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        async with self.sf() as s:
+            await db.ensure_user(s, update.effective_user.id, utc_now())
+            await s.commit()
+        await self._reply(update, texts.INTRO + "\n\n" + texts.DISCLAIMER)
+
+    async def dongy(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        async with self.sf() as s:
+            ok = await db.record_consent(
+                s, update.effective_user.id, self.consent_sha, utc_now()
+            )
+            await s.commit()
+        await self._reply(update, texts.CONSENT_OK if ok else texts.NEED_START)
+
+    async def tinhieu(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not await self._consented(update):
+            return
+        now = utc_now()
+        version = self.settings.strategy_version
+        if not context.args:
+            async with self.sf() as s:
+                rows = await db.latest_signals(s, BOT_COINS, version)
+            await self._reply(update, format_summary(rows, now))
+            return
+        try:
+            coin = parse_coin_arg(context.args[0])
+        except CoinArgError as e:
+            await self._reply(update, str(e))
+            return
+        async with self.sf() as s:
+            found = await db.latest_signal(s, coin, version)
+        if found is None:
+            await self._reply(
+                update, f"Chưa có tín hiệu {coin} trong sổ chiến lược {version}."
+            )
+            return
+        sig, adv = found
+        await self._reply(update, format_signal(sig, adv, now))
+
+    async def theodoi(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not await self._consented(update):
+            return
+        uid = update.effective_user.id
+        async with self.sf() as s:
+            user = await db.get_user(s, uid)
+            new = not user.subscribed
+            await db.set_subscribed(s, uid, new, utc_now())
+            await s.commit()
+        await self._reply(update, texts.SUBSCRIBED_ON if new else texts.SUBSCRIBED_OFF)
+
+    async def ketqua(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not await self._consented(update):
+            return
+        version = self.settings.strategy_version
+        async with self.sf() as s:
+            rows = await db.outcome_rows(s, version)
+        await self._reply(update, format_results(compute_stats(rows), version))
+
+    async def cachhoatdong(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        await self._reply(update, texts.HOW_IT_WORKS)
+
+    async def other(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        await self._reply(update, COMMANDS_HINT)
+
+    async def on_error(self, update: Optional[object], context: Any) -> None:
+        # Không nuốt lỗi: log đầy đủ traceback, báo người dùng là có lỗi.
+        logger.error("[BOT] handler lỗi", exc_info=context.error)
+        if isinstance(update, Update) and update.effective_message is not None:
+            await update.effective_message.reply_text(ERROR_REPLY)
+
+
+def build_application(
+    settings: BotSettings, session_factory, *, request=None, updates_request=None
+) -> Application:
+    """`request`/`updates_request`: thay lớp HTTP (test giả lập Telegram API)."""
+    builder = ApplicationBuilder().token(settings.token)
+    if request is not None:
+        builder = builder.request(request)
+    if updates_request is not None:
+        builder = builder.get_updates_request(updates_request)
+    app = builder.build()
+    h = BotHandlers(settings, session_factory)
+    for name in ("start", "dongy", "tinhieu", "theodoi", "ketqua", "cachhoatdong"):
+        app.add_handler(CommandHandler(name, getattr(h, name)))
+    app.add_handler(MessageHandler(filters.ALL, h.other))
+    app.add_error_handler(h.on_error)
+    return app
+
+
+def make_sender(app: Application):
+    async def send(user_id: int, text: str) -> None:
+        try:
+            await app.bot.send_message(chat_id=user_id, text=text)
+        except Forbidden as e:
+            raise UserBlocked(str(e)) from e
+
+    return send
+
+
+async def run(settings: BotSettings) -> None:
+    engine = create_async_engine(settings.db_dsn, pool_pre_ping=True)
+    sf = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with sf() as s:
+            await db.check_schema(s)
+        app = build_application(settings, sf)
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, stop.set)
+        async with app:  # initialize() gọi getMe: token sai → raise ngay
+            logger.info(
+                f"[BOT] @{app.bot.username} chạy, sổ {settings.strategy_version}"
+            )
+            await app.start()
+            await app.updater.start_polling()
+            try:
+                await push_loop(
+                    sf,
+                    make_sender(app),
+                    strategy_version=settings.strategy_version,
+                    consent_sha256=texts.disclaimer_sha256(),
+                    stop=stop,
+                )
+            finally:
+                await app.updater.stop()
+                await app.stop()
+    finally:
+        await engine.dispose()
+
+
+def main() -> None:
+    settings = load_settings()  # thiếu env → BotConfigError trước mọi thứ khác
+    asyncio.run(run(settings))
