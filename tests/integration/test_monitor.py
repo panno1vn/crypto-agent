@@ -12,7 +12,14 @@ from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from agent import monitor as m
-from data_pipeline.models import OHLCV, Advisory, SignalLog, TelegramMessage
+from data_pipeline.models import (
+    BOT_HEARTBEAT_PUSH,
+    OHLCV,
+    Advisory,
+    BotHeartbeat,
+    SignalLog,
+    TelegramMessage,
+)
 
 NOW = datetime(2026, 10, 26, 13, 40)  # naive UTC
 COINS = ("BTCUSDT", "ETHUSDT")
@@ -132,6 +139,41 @@ async def test_ledger_daily(factory):
         await s.commit()
         r = await m.check_ledger(s, NOW)
         assert not r.ok and "2026-10-25" in r.detail
+
+
+@pytest.mark.asyncio
+async def test_bot_nhip(factory):
+    async with factory() as s:
+        r = await m.check_bot(s, NOW)
+        assert not r.ok and "chưa có nhịp" in r.detail
+        hb = BotHeartbeat(
+            name=BOT_HEARTBEAT_PUSH,
+            started_at=NOW - timedelta(hours=1),
+            beat_at=NOW - timedelta(minutes=1),
+            last_ok_at=NOW - timedelta(minutes=1),
+            failed_sends=0,
+        )
+        s.add(hb)
+        await s.commit()
+        assert (await m.check_bot(s, NOW)).ok
+        # bot chết: nhịp cũ hơn 5 phút
+        r = await m.check_bot(s, NOW + timedelta(minutes=6))
+        assert not r.ok and "bot chết" in r.detail
+        # vòng vẫn chạy nhưng lỗi liên tục: nhịp tươi, ok cuối cũ
+        hb.beat_at, hb.last_error = NOW, "ValueError"
+        hb.last_ok_at = NOW - timedelta(minutes=10)
+        await s.commit()
+        r = await m.check_bot(s, NOW)
+        assert not r.ok and "lỗi liên tục (ValueError)" in r.detail
+        # gửi lỗi: đỏ trong 30 phút, sau đó xanh lại
+        hb.last_ok_at, hb.failed_sends = NOW, 2
+        hb.last_failed_at = NOW - timedelta(minutes=29)
+        await s.commit()
+        r = await m.check_bot(s, NOW)
+        assert not r.ok and "cộng dồn 2" in r.detail and "bot chết" not in r.detail
+        hb.last_failed_at = NOW - timedelta(minutes=31)
+        await s.commit()
+        assert (await m.check_bot(s, NOW)).ok
 
 
 @pytest.mark.asyncio

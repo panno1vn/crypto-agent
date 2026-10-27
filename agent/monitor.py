@@ -19,7 +19,9 @@ from sqlalchemy import and_, func, select, text
 from agent.alerting import alert_config, send_alert  # noqa: F401
 from data_pipeline.logger import get_logger
 from data_pipeline.models import (
+    BOT_HEARTBEAT_PUSH,
     Advisory,
+    BotHeartbeat,
     LedgerDay,
     MonitorState,
     SignalLog,
@@ -38,6 +40,9 @@ ADVISORY_DEADLINE_MINUTE = 55
 OHLCV_GRACE_MINUTE = 15  # sync HH:00 + vài phút
 EVAL_OVERDUE = timedelta(hours=2)  # quá hạn chấm (72 h + 1 h biên) thêm 2 h
 LEDGER_DEADLINE_HOUR = 1  # dag_ledger_daily 00:30 UTC
+BOT_BEAT_MAX_AGE = timedelta(minutes=5)  # vòng đẩy 60 s → lỡ 5 vòng
+# > chu kỳ dag_monitor 15 phút: lượt chạy trễ vẫn thấy lỗi gửi giữa hai lượt
+BOT_SEND_FAIL_WINDOW = timedelta(minutes=30)
 
 
 @dataclass(frozen=True)
@@ -213,6 +218,39 @@ async def check_ledger(session, now: datetime) -> CheckResult:
         "ledger_daily",
         has is not None,
         f"hash ngày {yesterday}: {'có' if has else 'THIẾU'}",
+    )
+
+
+async def check_bot(session, now: datetime) -> CheckResult:
+    """Nhịp bot_heartbeat (bot ghi mỗi vòng đẩy tin): bot chết / vòng lỗi liên
+    tục / có tin gửi lỗi gần đây. Chưa có dòng nào cũng là đỏ (bot phải chạy)."""
+    hb = (
+        await session.execute(
+            select(BotHeartbeat).where(BotHeartbeat.name == BOT_HEARTBEAT_PUSH)
+        )
+    ).scalar_one_or_none()
+    if hb is None:
+        return CheckResult("bot", False, "chưa có nhịp: bot chưa chạy bản có nhịp")
+    problems = []
+    if now - hb.beat_at > BOT_BEAT_MAX_AGE:
+        problems.append(
+            f"nhịp cuối {hb.beat_at:%Y-%m-%d %H:%M} UTC: bot chết hoặc không tới được DB"
+        )
+    elif hb.last_ok_at is None or hb.beat_at - hb.last_ok_at > BOT_BEAT_MAX_AGE:
+        ok_at = "chưa có" if hb.last_ok_at is None else f"{hb.last_ok_at:%H:%M} UTC"
+        problems.append(f"vòng đẩy tin lỗi liên tục ({hb.last_error}), ok cuối {ok_at}")
+    if (
+        hb.last_failed_at is not None
+        and now - hb.last_failed_at <= BOT_SEND_FAIL_WINDOW
+    ):
+        problems.append(
+            f"tin gửi lỗi lúc {hb.last_failed_at:%H:%M} UTC (cộng dồn "
+            f"{hb.failed_sends}), người đó KHÔNG được gửi lại"
+        )
+    if problems:
+        return CheckResult("bot", False, "; ".join(problems))
+    return CheckResult(
+        "bot", True, f"nhịp {hb.beat_at:%H:%M} UTC, chạy từ {hb.started_at:%d/%m %H:%M}"
     )
 
 
