@@ -14,9 +14,12 @@
 # để tránh version mismatch).
 
 FROM apache/airflow:2.8.0-python3.11
-COPY requirements-airflow.txt /requirements-airflow.txt
+COPY requirements-airflow.txt constraints-airflow.txt /
 
-RUN pip install --no-cache-dir --user -r /requirements-airflow.txt
+# Nợ #23 (2026-10-27): -c khóa cả gói GIÁN TIẾP theo image đã kiểm → build lại
+# (kể cả arm64 trên AWS) ra đúng bộ phiên bản đó. Cách sinh lại: đầu file constraints.
+RUN pip install --no-cache-dir --user -r /requirements-airflow.txt \
+    -c /constraints-airflow.txt
 
 # Nợ #22 (2026-10-27): provider Google có sẵn trong image gốc, dự án KHÔNG dùng.
 # gcloud-aio-auth 4.2.3 đòi setuptools<67, torch 2.13 đòi setuptools>=77.0.3 —
