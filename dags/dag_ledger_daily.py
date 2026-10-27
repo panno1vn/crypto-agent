@@ -5,9 +5,12 @@ Hash ngày của sổ tín hiệu (agent/ledger_export.py, docs/MVP_DESIGN.md §
 00:30 UTC: xuất mọi ngày còn thiếu tới HÔM QUA (UTC) thành LEDGER_DIR/
 YYYY-MM-DD.json + hashes.txt, ghi ledger_days; rồi kiểm lại toàn chuỗi với DB
 (verify_db). Ngày cuối đã xuất không khớp DB → task ĐỎ, không nối tiếp.
-Công bố (push repo công khai, M3) làm sau khi Pan tạo repo + deploy key.
+Sau cùng công bố (agent/ledger_publish.py, M3): LEDGER_PUBLISH=git → commit +
+push LEDGER_DIR (clone repo ledger công khai) bằng deploy key; =none → chỉ ghi
+file (chọn tường minh khi chưa có repo). Chỉ công bố SAU khi verify_db khớp.
 
-Env bắt buộc: LEDGER_DIR. SQLAlchemy 1.4 trong container: sessionmaker(class_=
+Env bắt buộc: LEDGER_DIR, LEDGER_PUBLISH (+ LEDGER_SSH_KEY,
+LEDGER_SSH_KNOWN_HOSTS khi =git). SQLAlchemy 1.4 trong container: sessionmaker(class_=
 AsyncSession) (tests/unit/test_sqlalchemy14_guard.py).
 """
 
@@ -27,11 +30,13 @@ def run_ledger_daily():
     from sqlalchemy.orm import sessionmaker
 
     from agent.ledger_export import export_through, verify_db
+    from agent.ledger_publish import publish_config, publish_from_env
     from rag.config import get_db_dsn
 
     out = os.environ.get("LEDGER_DIR", "").strip()
     if not out:
         raise RuntimeError("Thiếu env LEDGER_DIR")
+    publish_config()  # env công bố sai/thiếu → đỏ NGAY, trước khi ghi ledger_days
     yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
 
     async def _run():
@@ -47,6 +52,7 @@ def run_ledger_daily():
             await engine.dispose()
 
     asyncio.run(_run())
+    print(f"Công bố: {publish_from_env()}")
 
 
 default_args = {

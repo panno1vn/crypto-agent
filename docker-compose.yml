@@ -69,6 +69,13 @@ services:
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:?Thiếu OLLAMA_BASE_URL trong .env}
       # --- MVP: hash ngày + giám sát (docs/MVP_DESIGN.md §3.5, §3.7) ---
       LEDGER_DIR: /opt/airflow/ledger
+      # Công bố hash ngày (agent/ledger_publish.py, M3): "none" (chọn TƯỜNG MINH
+      # khi chưa có repo crypto-agent-ledger) hoặc "git" (cần 2 biến dưới =
+      # đường dẫn TRONG container tới deploy key + known_hosts, mount read-only;
+      # thiếu thì code raise — kiểm trong code, không ở đây).
+      LEDGER_PUBLISH: ${LEDGER_PUBLISH:?Thiếu LEDGER_PUBLISH trong .env (none hoặc git)}
+      LEDGER_SSH_KEY: ${LEDGER_SSH_KEY:-}
+      LEDGER_SSH_KNOWN_HOSTS: ${LEDGER_SSH_KNOWN_HOSTS:-}
       # "log" (chọn TƯỜNG MINH khi chưa có bot) hoặc "telegram" (cần 2 biến dưới;
       # thiếu thì agent/monitor.send_alert raise — kiểm trong code, không ở đây).
       ALERT_CHANNEL: ${ALERT_CHANNEL:?Thiếu ALERT_CHANNEL trong .env (log hoặc telegram)}
