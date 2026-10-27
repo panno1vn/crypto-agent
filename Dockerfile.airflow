@@ -17,3 +17,11 @@ FROM apache/airflow:2.8.0-python3.11
 COPY requirements-airflow.txt /requirements-airflow.txt
 
 RUN pip install --no-cache-dir --user -r /requirements-airflow.txt
+
+# Nợ #22 (2026-10-27): provider Google có sẵn trong image gốc, dự án KHÔNG dùng.
+# gcloud-aio-auth 4.2.3 đòi setuptools<67, torch 2.13 đòi setuptools>=77.0.3 —
+# không thể thỏa cả hai → gỡ provider + 3 gói gcloud-aio đi kèm.
+RUN pip uninstall -y apache-airflow-providers-google gcloud-aio-auth \
+    gcloud-aio-bigquery gcloud-aio-storage
+# Phụ thuộc vỡ → BUILD ĐỎ, không để lộ ra lúc DAG chạy (fail loudly).
+RUN python -m pip check

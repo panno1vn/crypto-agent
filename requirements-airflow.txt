@@ -14,6 +14,9 @@ pyasn1==0.5.1
 pydantic==2.6.0
 python-dotenv==1.0.1
 pyvi==0.1.1
+# nợ #22: flask-limiter 3.5.0 (webserver Airflow) cần rich<14, typer 0.27
+# (huggingface-hub/transformers) cần rich>=13.8 → ghim trong khoảng giao
+rich==13.9.4
 rsa==4.9
 safetensors==0.8.0
 sentencepiece==0.2.2
