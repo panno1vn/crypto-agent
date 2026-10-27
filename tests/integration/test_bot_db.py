@@ -9,8 +9,11 @@ Bot Telegram trên Postgres THẬT (crypto_agent_test, cùng DSN với conftest.
 - vòng đẩy: lần đầu đặt mốc (không gửi lịch sử), chỉ gửi should_trade cho
   người đã đồng ý + theo dõi, lỗi một người không dừng vòng, người chặn bot bị
   tắt theo dõi, chạy lại không gửi trùng, tín hiệu cũ không đẩy.
+- nhịp (bot_heartbeat): ghi mỗi vòng, đếm tin gửi lỗi (không tính chặn bot),
+  vòng lỗi ghi tên lỗi mà không cập nhật last_ok_at.
 """
 
+import asyncio
 import time
 from datetime import datetime, timedelta
 
@@ -22,11 +25,13 @@ from telegram import Update
 from bot import texts
 from bot.app import build_application, make_sender
 from bot.config import load_settings
-from bot.push import CURSOR_NAME, PUSH_HEADER, push_once
+from bot.push import CURSOR_NAME, PUSH_HEADER, push_loop, push_once
 from conftest import TEST_DB_DSN
 from data_pipeline.models import (
+    BOT_HEARTBEAT_PUSH,
     Advisory,
     Base,
+    BotHeartbeat,
     BotPushCursor,
     BotUser,
     SignalLog,
@@ -336,3 +341,59 @@ async def test_khong_co_advisory_moi_thi_khong_lam_gi(sf):
     async with sf() as s:
         rows = (await s.execute(select(BotPushCursor))).scalars().all()
     assert len(rows) == 1
+
+
+# --------------------------------------------------------------------------
+# Nhịp (bot_heartbeat) cho dag_monitor
+# --------------------------------------------------------------------------
+
+
+async def loop(sf, fake, *, cycles, now=NOW):
+    app = build_application(SETTINGS, sf, request=fake, updates_request=fake)
+    async with app:
+        await push_loop(
+            sf,
+            make_sender(app),
+            strategy_version=VERSION,
+            consent_sha256=SHA,
+            stop=asyncio.Event(),
+            interval_s=0,
+            clock=lambda: now,
+            max_cycles=cycles,
+        )
+
+
+async def heartbeat(sf):
+    async with sf() as s:
+        return await s.get(BotHeartbeat, BOT_HEARTBEAT_PUSH)
+
+
+async def test_nhip_ghi_moi_vong_va_dem_tin_gui_loi(sf):
+    await add_user(sf, 1)  # nhận
+    await add_user(sf, 2)  # chặn bot → KHÔNG tính là gửi lỗi
+    await add_user(sf, 3)  # lỗi khác → tính
+    await loop(sf, FakeTelegram(), cycles=1)  # đặt mốc
+    hb = await heartbeat(sf)
+    assert hb.started_at == hb.beat_at == hb.last_ok_at == NOW
+    assert hb.failed_sends == 0 and hb.last_failed_at is None
+    await add_signal(sf)
+    fake = FakeTelegram()
+    fake.forbidden_chats.add(2)
+    fake.broken_chats.add(3)
+    later = NOW + timedelta(minutes=1)
+    await loop(sf, fake, cycles=1, now=later)
+    hb = await heartbeat(sf)
+    assert [c for c, _ in fake.sent()] == [1]
+    assert hb.failed_sends == 1 and hb.last_failed_at == later
+    assert hb.beat_at == hb.last_ok_at == later and hb.last_error is None
+
+
+async def test_nhip_vong_loi_ghi_ten_loi_khong_cap_nhat_last_ok(sf):
+    await add_user(sf, 1)
+    await loop(sf, FakeTelegram(), cycles=1)  # đặt mốc, vòng ok
+    await add_signal(sf, inputs={})  # sổ thiếu watermark → format_signal raise
+    later = NOW + timedelta(minutes=2)
+    await loop(sf, FakeTelegram(), cycles=2, now=later)
+    hb = await heartbeat(sf)
+    assert hb.beat_at == later and hb.last_ok_at == NOW
+    assert hb.last_error == "ValueError" and hb.failed_sends == 0

@@ -15,6 +15,10 @@ Gửi lỗi cho MỘT người không dừng vòng: ghi log, sang người kế.
 
 Mốc chưa có (lần chạy đầu) → đặt bằng id advisories lớn nhất hiện có, KHÔNG
 gửi lịch sử (người dùng mới không nên nhận hàng trăm tín hiệu cũ). Ghi WARNING.
+
+Mỗi vòng ghi nhịp (bot_heartbeat): dag_monitor báo khi bot chết, vòng lỗi liên
+tục, hoặc có tin gửi lỗi — lỗi gửi cho một người KHÔNG được gửi lại (mốc vẫn
+tiến), nên ít nhất phải có người biết.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from typing import Awaitable, Callable, Optional
 from bot import db
 from bot.format import format_signal
 from data_pipeline.logger import get_logger
+from data_pipeline.models import BOT_HEARTBEAT_PUSH
 
 logger = get_logger(__name__)
 
@@ -124,6 +129,24 @@ async def _send_to_all(session_factory, send, sig, adv, consent_sha256, now, rep
             report.failed += 1
 
 
+async def _beat(session_factory, started_at, now, error, failed) -> None:
+    # Ghi nhịp lỗi (vd DB chết) KHÔNG dừng bot — vẫn trả lời lệnh được nếu DB
+    # sống lại; nhịp trong DB cũ dần → dag_monitor báo đỏ.
+    try:
+        async with session_factory() as s:
+            await db.record_heartbeat(
+                s,
+                BOT_HEARTBEAT_PUSH,
+                started_at=started_at,
+                now=now,
+                error=error,
+                failed=failed,
+            )
+            await s.commit()
+    except Exception:
+        logger.exception("[BOT] không ghi được nhịp — dag_monitor sẽ thấy nhịp cũ")
+
+
 async def push_loop(
     session_factory,
     send: SendFn,
@@ -136,20 +159,26 @@ async def push_loop(
     max_cycles: Optional[int] = None,
 ) -> None:
     """Chạy tới khi `stop` được set. Lỗi một vòng → log đầy đủ, vòng sau thử lại."""
+    started_at = clock()
     cycles = 0
     while not stop.is_set():
+        now = clock()
+        error, failed = None, 0
         try:
             r = await push_once(
                 session_factory,
                 send,
                 strategy_version=strategy_version,
                 consent_sha256=consent_sha256,
-                now=clock(),
+                now=now,
             )
+            failed = r.failed
             if r.advisories_seen or r.cursor_initialized:
                 logger.info(f"[BOT] đẩy tin: {r}")
-        except Exception:
+        except Exception as e:
             logger.exception("[BOT] vòng đẩy tin lỗi — thử lại ở vòng sau")
+            error = type(e).__name__
+        await _beat(session_factory, started_at, now, error, failed)
         cycles += 1
         if max_cycles is not None and cycles >= max_cycles:
             return

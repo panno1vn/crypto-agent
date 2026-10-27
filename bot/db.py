@@ -3,7 +3,7 @@ bot/db.py
 
 Truy vấn của bot (SQLAlchemy 2.0 async — bot chạy container riêng, không bị
 pin 1.4 như Airflow). Bot chỉ ĐỌC signal_log / advisories / signal_outcomes;
-chỉ GHI bot_users và bot_push_cursor (MVP_DESIGN §3.6: role bot_rw).
+chỉ GHI bot_users, bot_push_cursor, bot_heartbeat (MVP_DESIGN §3.6: role bot_rw).
 
 Hàm ở đây KHÔNG commit — người gọi commit (1 lệnh = 1 transaction).
 """
@@ -18,6 +18,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from data_pipeline.models import (
     Advisory,
+    BotHeartbeat,
     BotPushCursor,
     BotUser,
     SignalLog,
@@ -180,11 +181,38 @@ async def push_recipients(session, consent_sha256: str) -> list[int]:
     return list(res.scalars())
 
 
+async def record_heartbeat(
+    session,
+    name: str,
+    *,
+    started_at: datetime,
+    now: datetime,
+    error: Optional[str],
+    failed: int,
+) -> None:
+    """Một vòng đẩy tin: error=None là vòng chạy hết không lỗi; failed = số tin
+    gửi lỗi trong vòng (không tính người chặn bot)."""
+    row = await session.get(BotHeartbeat, name)
+    if row is None:
+        row = BotHeartbeat(name=name, failed_sends=0)
+        session.add(row)
+    row.started_at = started_at
+    row.beat_at = now
+    if error is None:
+        row.last_ok_at = now
+    else:
+        row.last_error = error
+    if failed:
+        row.failed_sends += failed
+        row.last_failed_at = now
+
+
 async def check_schema(session) -> None:
     """Khởi động: bảng bot cần phải có (thiếu migration → raise ngay, không đợi lệnh đầu)."""
     for table in (
         "bot_users",
         "bot_push_cursor",
+        "bot_heartbeat",
         "signal_log",
         "advisories",
         "signal_outcomes",
