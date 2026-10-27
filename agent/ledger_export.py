@@ -12,6 +12,10 @@ day_hash = sha256(bytes của file). Vì vậy:
   - sửa một ngày cũ làm vỡ prev_hash của mọi ngày sau;
   - người ngoài kiểm được chỉ với các file (verify_files), không cần DB.
 Ngày không có dòng nào vẫn có file (chuỗi liên tục, lộ ngày bị thiếu).
+
+Cột xuất là danh sách ĐÓNG BĂNG theo FORMAT (COLUMNS), không phải "mọi cột của
+model": ngày cũ được xuất lại để kiểm, nên thêm cột vào bảng không được làm
+đổi file của ngày đã công bố.
 """
 
 from __future__ import annotations
@@ -48,6 +52,36 @@ TABLES = (
 )
 HASHES_FILE = "hashes.txt"
 
+# Cột xuất của FORMAT 1 — ĐÓNG BĂNG 2026-10-27 (= mọi cột của model lúc đó, nên
+# file các ngày đã xuất không đổi). Ngày đã công bố được XUẤT LẠI để kiểm
+# (verify_day, verify_db, export_through kiểm ngày cuối trước khi nối): nếu xuất
+# "mọi cột của model" thì thêm một cột vào bảng → file xuất lại có thêm
+# `"cột_mới": null` → hash khác bản đã công bố → "sổ bị sửa" dù không ai sửa,
+# và dag_ledger_daily dừng. Cột mới của model KHÔNG vào sổ: ghi vào NOT_EXPORTED
+# kèm lý do; muốn công bố thì làm FORMAT 2 áp từ một ngày về sau, không bao giờ
+# đổi ngày cũ. tests/unit/test_ledger_columns.py đỏ khi model đổi cột mà chưa quyết.
+COLUMNS: dict[str, tuple[str, ...]] = {
+    "signal_log": (
+        "id", "as_of", "coin", "strategy_version", "strategy_hash", "code_version",
+        "direction", "confidence", "should_trade", "technical_score",
+        "sentiment_score", "news_score", "sentiment_available", "news_status",
+        "entry_price", "stop_loss", "take_profit", "rr_ratio", "risk_level",
+        "inputs", "created_ts",
+    ),
+    "advisories": (
+        "id", "signal_id", "message", "explanation_status", "model",
+        "prompt_sha256", "news_ids", "llm_latency_s", "created_ts",
+    ),
+    "signal_outcomes": (
+        "id", "signal_id", "evaluator_version", "outcome", "exit_time",
+        "exit_price", "return_pct", "bars_to_exit", "fwd_return_4h",
+        "fwd_return_24h", "fwd_return_72h", "bh_return_pct", "evaluated_ts",
+    ),
+    "signal_corrections": ("id", "signal_id", "reason", "created_ts"),
+}  # fmt: skip
+# cột có trong model nhưng KHÔNG xuất ở FORMAT 1: {bảng: {cột: lý do}}
+NOT_EXPORTED: dict[str, dict[str, str]] = {}
+
 
 class LedgerVerifyError(RuntimeError):
     """Ngày đã xuất không còn khớp (file bị sửa, DB lệch, chuỗi đứt)."""
@@ -65,8 +99,11 @@ def _jsonable(v: Any) -> Any:
     return v
 
 
-def row_dict(obj: Any) -> dict[str, Any]:
-    return {c.name: _jsonable(getattr(obj, c.key)) for c in obj.__table__.columns}
+def row_dict(obj: Any, columns: tuple[str, ...]) -> dict[str, Any]:
+    # cột trong danh sách mà model không còn → KeyError: dừng ồn ào, không
+    # lặng lẽ xuất thiếu (file xuất lại sẽ khác bản đã công bố)
+    cols = obj.__table__.columns
+    return {name: _jsonable(getattr(obj, cols[name].key)) for name in columns}
 
 
 def canonical_day(day: date, prev_hash: str, rows: dict[str, list[dict]]) -> bytes:
@@ -91,7 +128,7 @@ async def load_day(session, day: date) -> dict[str, list[dict]]:
         res = await session.execute(
             select(model).where(col >= lo, col < hi).order_by(model.id)
         )
-        out[name] = [row_dict(r) for r in res.scalars()]
+        out[name] = [row_dict(r, COLUMNS[name]) for r in res.scalars()]
     return out
 
 
