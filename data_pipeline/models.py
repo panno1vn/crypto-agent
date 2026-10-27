@@ -308,6 +308,11 @@ class SignalOutcome(Base):
             "AND return_pct IS NOT NULL AND bars_to_exit IS NOT NULL)",
             name="ck_signal_outcomes_trade_fields",
         ),
+        CheckConstraint(
+            "evaluator_version = 'e1' OR "
+            "((outcome = 'no_trade') = (bh_return_pct IS NULL))",
+            name="ck_signal_outcomes_bh",
+        ),
     )
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
@@ -322,6 +327,10 @@ class SignalOutcome(Base):
     fwd_return_4h = Column(DECIMAL(10, 4), nullable=False)
     fwd_return_24h = Column(DECIMAL(10, 4), nullable=False)
     fwd_return_72h = Column(DECIMAL(10, 4), nullable=False)
+    # e2 (2026-10-27, Pan chốt): mua & giữ CÙNG khoảng, CÙNG phí với lệnh — từ
+    # entry tới close nến 15m kết thúc lệnh, trừ 2 × phí. NULL khi không lệnh.
+    # Dòng e1 (nếu có) không có cột này — ck_signal_outcomes_bh miễn cho e1.
+    bh_return_pct = Column(DECIMAL(10, 4), nullable=True)
     evaluated_ts = Column(Float(precision=53), nullable=False)
 
 

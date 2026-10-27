@@ -176,6 +176,38 @@ async def test_outcome_no_trade_khong_co_truong_thoat_lenh(db_session):
 
 
 @pytest.mark.asyncio
+async def test_outcome_bh_return_khop_co_lenh(db_session):
+    sid = await _insert_signal(db_session)
+    base = {
+        "signal_id": sid,
+        "fwd_return_4h": -0.5,
+        "fwd_return_24h": -1.0,
+        "fwd_return_72h": 2.0,
+        "evaluated_ts": time.time(),
+    }
+    trade = {"outcome": "tp", "exit_time": datetime(2026, 10, 27), "exit_price": 1.0,
+             "return_pct": 3.8, "bars_to_exit": 5}  # fmt: skip
+    # e2: lệnh thiếu bh → chặn; không lệnh có bh → chặn
+    with pytest.raises(IntegrityError, match="ck_signal_outcomes_bh"):
+        await db_session.execute(
+            insert(SignalOutcome).values(**base, **trade, evaluator_version="e2")
+        )
+    await db_session.rollback()
+    with pytest.raises(IntegrityError, match="ck_signal_outcomes_bh"):
+        await db_session.execute(
+            insert(SignalOutcome).values(
+                **base, evaluator_version="e2", outcome="no_trade", bh_return_pct=0.1
+            )
+        )
+    await db_session.rollback()
+    # e1 được miễn (cách chấm cũ không tính cột này)
+    await db_session.execute(
+        insert(SignalOutcome).values(**base, **trade, evaluator_version="e1")
+    )
+    await db_session.commit()
+
+
+@pytest.mark.asyncio
 async def test_bot_users_cap_nhat_duoc(db_session):
     now = datetime(2026, 10, 26, 12, 0)
     await db_session.execute(

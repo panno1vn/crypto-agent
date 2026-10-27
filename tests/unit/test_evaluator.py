@@ -1,7 +1,7 @@
 """
 tests/unit/test_evaluator.py
 
-Quy tắc chấm e1 (agent/evaluator.py, MVP_DESIGN §3.4) trên ca dựng tay có đáp
+Quy tắc chấm e2 (agent/evaluator.py, MVP_DESIGN §3.4) trên ca dựng tay có đáp
 án tính trước.
 """
 
@@ -47,6 +47,8 @@ def test_long_cham_sl_truoc():
     r = evaluate_trade("long", 100.0, 98.0, 104.0, AS_OF, c)
     assert (r.outcome, r.exit_price, r.bars_to_exit) == ("sl", 98.0, 6)
     assert r.return_pct == pytest.approx(-2.0 - 0.2)
+    # mua & giữ tới CLOSE nến kết thúc (98.5), không phải giá thoát lệnh (98)
+    assert r.bh_return_pct == pytest.approx(-1.5 - 0.2)
 
 
 def test_cung_nen_cham_ca_hai_tinh_sl():
@@ -61,6 +63,8 @@ def test_short_doi_xung():
     r = evaluate_trade("short", 100.0, 102.0, 96.0, AS_OF, c)
     assert (r.outcome, r.exit_price) == ("tp", 96.0)
     assert r.return_pct == pytest.approx(4.0 - 0.2)
+    # mốc so sánh luôn là MUA & giữ, kể cả khi lệnh bán khống: giá giảm → âm
+    assert r.bh_return_pct == pytest.approx(-4.0 - 0.2)
     c = _flat(override={3: (102.0, 99.0, 101.0)})
     assert evaluate_trade("short", 100.0, 102.0, 96.0, AS_OF, c).outcome == "sl"
 
@@ -71,6 +75,7 @@ def test_het_han_dong_o_close_cuoi():
     assert (r.outcome, r.exit_price, r.bars_to_exit) == ("expired", 101.0, N_15M)
     assert r.exit_time == AS_OF + (N_15M - 1) * STEP_15M
     assert r.return_pct == pytest.approx(1.0 - 0.2)
+    assert r.bh_return_pct == pytest.approx(1.0 - 0.2)
 
 
 def test_thieu_nen_thi_raise():
@@ -120,4 +125,17 @@ def test_outcome_row_khong_lenh():
     closes = {AS_OF + timedelta(hours=k): 101.0 for k in range(72)}
     out = outcome_row(row, [], closes, 1.0)
     assert out["outcome"] == "no_trade" and out["exit_price"] is None
+    assert out["bh_return_pct"] is None
     assert out["fwd_return_72h"] == pytest.approx(1.0)
+
+
+def test_outcome_row_co_lenh_co_bh():
+    row = SimpleNamespace(
+        id=8, as_of=AS_OF, should_trade=True, direction="long", entry_price=100.0,
+        stop_loss=98.0, take_profit=104.0, inputs={"close": 100.0},
+    )  # fmt: skip
+    c = _flat(override={10: (104.5, 99.5, 103.0)})
+    closes = {AS_OF + timedelta(hours=k): 101.0 for k in range(72)}
+    out = outcome_row(row, c, closes, 1.0)
+    assert out["outcome"] == "tp" and out["return_pct"] == pytest.approx(3.8)
+    assert out["bh_return_pct"] == pytest.approx(2.8)  # close 103 − phí

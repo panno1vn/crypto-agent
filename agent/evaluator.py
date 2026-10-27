@@ -5,7 +5,8 @@ Chấm kết quả tín hiệu đã ghi sổ (docs/MVP_DESIGN.md §3.4; M2 = 72 
 duyệt 2026-10-26). Ghi signal_outcomes 1 lần/tín hiệu/evaluator_version khi đủ
 72 giờ dữ liệu.
 
-Quy tắc (EVALUATOR_VERSION "e1" — đổi quy tắc = version mới, không sửa dòng cũ):
+Quy tắc (EVALUATOR_VERSION "e2" — đổi quy tắc = version mới, không sửa dòng cũ;
+e2 = e1 + bh_return_pct, Pan chốt 2026-10-27, trước khi có dòng e1 nào):
 - Tín hiệu có lệnh: vào ở entry_price (close nến 1h vừa đóng lúc as_of), xét
   nến 15m từ as_of: nến đầu tiên chạm SL hoặc TP quyết định kết cục.
   (Thiết kế ghi "1h rồi xuống 15m khi cùng nến"; quét thẳng 15m cho cùng kết
@@ -14,6 +15,9 @@ Quy tắc (EVALUATOR_VERSION "e1" — đổi quy tắc = version mới, không s
   ("ambiguous_sl"). Không bao giờ chọn kết cục có lợi.
 - 72 giờ không chạm → đóng ở close nến 15m cuối ("expired").
 - return_pct = lợi nhuận theo hướng − 2 × phí (0,1 %/chiều, như backtest).
+- bh_return_pct (e2) = mua & giữ CÙNG khoảng: từ entry tới close nến 15m kết
+  thúc lệnh, − 2 × phí — so công bằng với return_pct (luôn là MUA & giữ, kể
+  cả khi lệnh là bán khống: đó là mốc "không làm gì, chỉ cầm coin").
 - Mọi tín hiệu (kể cả không lệnh): giá đổi % sau 4/24/72 giờ (theo giá, chưa
   áp hướng — áp ở bước phân tích).
 - Thiếu nến trong 72 giờ → raise (lỗ dữ liệu phải lộ ra, không chấm trên lỗ).
@@ -33,7 +37,7 @@ from data_pipeline.models import SignalLog, SignalOutcome
 
 logger = get_logger(__name__)
 
-EVALUATOR_VERSION = "e1"
+EVALUATOR_VERSION = "e2"
 HORIZON = timedelta(hours=72)
 FEE = 0.001
 STEP_15M = timedelta(minutes=15)
@@ -62,6 +66,7 @@ class TradeResult:
     exit_price: float
     return_pct: float
     bars_to_exit: int  # số nến 15m tính cả nến kết thúc
+    bh_return_pct: float  # mua & giữ tới close nến kết thúc, − 2 × phí
 
 
 def _check_15m(candles: list[Candle], as_of: datetime) -> None:
@@ -114,7 +119,12 @@ def evaluate_trade(
             else:
                 outcome, px = "tp", take_profit
             return TradeResult(
-                outcome, c.open_time, px, net_return_pct(direction, entry, px, fee), i
+                outcome,
+                c.open_time,
+                px,
+                net_return_pct(direction, entry, px, fee),
+                i,
+                net_return_pct("long", entry, c.close, fee),
             )
     last = candles_15m[-1]
     return TradeResult(
@@ -123,6 +133,7 @@ def evaluate_trade(
         last.close,
         net_return_pct(direction, entry, last.close, fee),
         len(candles_15m),
+        net_return_pct("long", entry, last.close, fee),
     )
 
 
@@ -158,7 +169,7 @@ def outcome_row(
     }
     if not row.should_trade:
         return {**base, "outcome": "no_trade", "exit_time": None, "exit_price": None,
-                "return_pct": None, "bars_to_exit": None}  # fmt: skip
+                "return_pct": None, "bars_to_exit": None, "bh_return_pct": None}  # fmt: skip
     r = evaluate_trade(
         row.direction,
         float(row.entry_price),
@@ -174,6 +185,7 @@ def outcome_row(
         "exit_price": r.exit_price,
         "return_pct": round(r.return_pct, 4),
         "bars_to_exit": r.bars_to_exit,
+        "bh_return_pct": round(r.bh_return_pct, 4),
     }
 
 

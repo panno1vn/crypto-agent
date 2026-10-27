@@ -162,13 +162,13 @@ def test_fit_telegram_cat_dung_gioi_han():
     assert len(long) == TELEGRAM_MAX_LEN and long.endswith("(đã cắt bớt)")
 
 
-def out(outcome, ret, f24, f72, direction="long", ver="e1"):
+def out(outcome, ret, f24, bh, direction="long", ver="e2"):
     return SimpleNamespace(
         evaluator_version=ver,
         outcome=outcome,
         return_pct=None if ret is None else Decimal(str(ret)),
         fwd_return_24h=Decimal(str(f24)),
-        fwd_return_72h=Decimal(str(f72)),
+        bh_return_pct=None if bh is None else Decimal(str(bh)),
         direction=direction,
     )
 
@@ -184,32 +184,45 @@ def test_ketqua_hien_so_am_va_so_mua_giu():
         out("sl", -2.2, -1.5, -3.0),
         out("ambiguous_sl", -2.2, 0.5, 1.0, "short"),
         out("expired", -0.7, -0.2, 0.2),
-        out("no_trade", None, 0.3, 0.5, "neutral"),
-        out("no_trade", None, -0.4, -1.0, "short"),
+        out("no_trade", None, 0.3, None, "neutral"),
+        out("no_trade", None, -0.4, None, "short"),
     ]
     [st] = compute_stats(rows)
     assert st.n_evaluated == 6 and st.n_trades == 4
     assert st.avg_return_pct == pytest.approx((3.8 - 2.2 - 2.2 - 0.7) / 4)
-    assert st.bh_avg_72h_pct == pytest.approx((4.0 - 3.0 + 1.0 + 0.2) / 4)
+    assert st.bh_avg_pct == pytest.approx((4.0 - 3.0 + 1.0 + 0.2) / 4)
     # có hướng: 5 (bỏ neutral); đúng 24h: long+1.0, long-1.5 sai, short+0.5 sai,
     # long-0.2 sai, short-0.4 đúng → 2/5
     assert (st.n_direction_hit_24h, st.n_directional) == (2, 5)
     text = format_results([st], "v1.0-dev")
     assert "-0.33%" in text  # lợi nhuận TB âm hiện nguyên, có dấu
-    assert "+0.55%" in text  # mua & giữ 72 giờ
+    assert "+0.55%" in text  # mua & giữ cùng khoảng từng lệnh
     assert "chốt lời 1 · cắt lỗ 1 · cắt lỗ (cùng nến" in text
     assert "Tỉ lệ chốt lời: 25.0%" in text
     assert "2/5" in text
 
 
 def test_ketqua_tach_theo_evaluator_version_va_outcome_la_raise():
-    stats = compute_stats([out("tp", 1, 1, 1, ver="e2"), out("sl", -1, 1, 1)])
+    stats = compute_stats([out("tp", 1, 1, 1, ver="e2"), out("sl", -1, 1, 1, ver="e1")])
     assert [s.evaluator_version for s in stats] == ["e1", "e2"]
     with pytest.raises(ValueError, match="outcome lạ"):
         compute_stats([out("win", 1, 1, 1)])
 
 
+def test_ketqua_e1_khong_co_bh_thi_noi_chua_tinh():
+    [st] = compute_stats([out("tp", 3.8, 1.0, None, ver="e1")])
+    assert st.bh_avg_pct is None
+    assert "So sánh mua và giữ: cách chấm này chưa tính." in format_results(
+        [st], "v1.0-dev"
+    )
+
+
+def test_ketqua_bh_thieu_mot_phan_thi_raise():
+    with pytest.raises(ValueError, match="bh_return_pct thiếu"):
+        compute_stats([out("tp", 3.8, 1.0, 2.0), out("sl", -2.2, 1.0, None)])
+
+
 def test_ketqua_chi_tin_hieu_khong_lenh():
-    [st] = compute_stats([out("no_trade", None, 0.3, 0.5)])
+    [st] = compute_stats([out("no_trade", None, 0.3, None)])
     assert st.n_trades == 0 and st.avg_return_pct is None
     assert "Chưa có lệnh nào được chấm" in format_results([st], "v1.0-dev")

@@ -115,7 +115,7 @@ async def outcome_rows(session, strategy_version: str) -> list[Any]:
             SignalOutcome.outcome,
             SignalOutcome.return_pct,
             SignalOutcome.fwd_return_24h,
-            SignalOutcome.fwd_return_72h,
+            SignalOutcome.bh_return_pct,
             SignalLog.direction,
         )
         .join(SignalLog, SignalLog.id == SignalOutcome.signal_id)

@@ -84,6 +84,9 @@ async def test_cham_tin_hieu_den_han_mot_lan(factory):
     assert [r.outcome for r in rows] == ["tp", "no_trade"]
     assert float(rows[0].exit_price) == 104.0 and rows[0].bars_to_exit == 41
     assert float(rows[0].return_pct) == pytest.approx(3.8)
+    # nến 15m kết thúc đóng ở 100 = entry → mua & giữ chỉ còn phí
+    assert float(rows[0].bh_return_pct) == pytest.approx(-0.2)
+    assert rows[1].bh_return_pct is None
     assert float(rows[1].fwd_return_72h) == pytest.approx(1.0)
     assert all(r.evaluator_version == EVALUATOR_VERSION for r in rows)
     assert await evaluate_due(factory, DUE + timedelta(days=1)) == 0  # không chấm lại

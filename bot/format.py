@@ -168,7 +168,8 @@ class ResultStats:
     n_evaluated: int  # mọi tín hiệu đã chấm, kể cả không lệnh
     outcomes: dict[str, int]  # tp / sl / ambiguous_sl / expired
     avg_return_pct: Optional[float]  # TB mỗi lệnh, sau phí; None khi 0 lệnh
-    bh_avg_72h_pct: Optional[float]  # mua & giữ 72 h cùng thời điểm các lệnh
+    # mua & giữ cùng khoảng + cùng phí từng lệnh (e2); None khi 0 lệnh hoặc e1
+    bh_avg_pct: Optional[float]
     n_directional: int  # tín hiệu long/short (kể cả không lệnh)
     n_direction_hit_24h: int
 
@@ -180,8 +181,10 @@ class ResultStats:
 def compute_stats(rows: Iterable[Any]) -> list[ResultStats]:
     """
     rows: (evaluator_version, outcome, return_pct, fwd_return_24h,
-    fwd_return_72h, direction) — 1 dòng / tín hiệu đã chấm. Tách theo
+    bh_return_pct, direction) — 1 dòng / tín hiệu đã chấm. Tách theo
     evaluator_version: đổi cách chấm = version mới, không trộn số.
+    bh_return_pct: e1 không tính (NULL hết) → None; một version mà lệnh có
+    lệnh không → raise (dữ liệu hỏng, không lấy TB trên phần còn lại).
     """
     by_ver: dict[str, list[Any]] = {}
     for r in rows:
@@ -193,6 +196,9 @@ def compute_stats(rows: Iterable[Any]) -> list[ResultStats]:
         unknown = {r.outcome for r in trades} - set(OUTCOME_LABEL)
         if unknown:
             raise ValueError(f"outcome lạ trong signal_outcomes: {unknown}")
+        bh = [r.bh_return_pct for r in trades]
+        if any(v is None for v in bh) and not all(v is None for v in bh):
+            raise ValueError(f"{ver}: bh_return_pct thiếu ở một phần lệnh")
         directional = [r for r in rs if r.direction in ("long", "short")]
         hits = sum(
             (
@@ -212,9 +218,9 @@ def compute_stats(rows: Iterable[Any]) -> list[ResultStats]:
                     if trades
                     else None
                 ),
-                bh_avg_72h_pct=(
-                    sum(float(r.fwd_return_72h) for r in trades) / len(trades)
-                    if trades
+                bh_avg_pct=(
+                    sum(float(v) for v in bh) / len(bh)
+                    if bh and bh[0] is not None
                     else None
                 ),
                 n_directional=len(directional),
@@ -246,9 +252,13 @@ def format_results(stats: list[ResultStats], strategy_version: str) -> str:
                 f"Tỉ lệ chốt lời: {tp_rate:.1f}%",
                 "Lợi nhuận TB mỗi lệnh (đã trừ phí 0,1%/chiều): "
                 + format_pct(st.avg_return_pct),
-                "So sánh — mua và giữ 72 giờ từ cùng các thời điểm đó (chưa trừ "
-                "phí): TB " + format_pct(st.bh_avg_72h_pct),
             ]
+            lines.append(
+                "So sánh — nếu chỉ mua và giữ trong đúng khoảng thời gian của "
+                "từng lệnh (cùng phí): TB " + format_pct(st.bh_avg_pct)
+                if st.bh_avg_pct is not None
+                else "So sánh mua và giữ: cách chấm này chưa tính."
+            )
         else:
             lines.append("Chưa có lệnh nào được chấm.")
         if st.n_directional:

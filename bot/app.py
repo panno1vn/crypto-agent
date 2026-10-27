@@ -7,7 +7,9 @@ cổng inbound.
 
 Lệnh: /start (giới thiệu + điều khoản) → /dongy (ghi consent_at + sha256 điều
 khoản) → /tinhieu [coin] · /theodoi · /ketqua · /cachhoatdong. Chưa đồng ý
-thì không trả tín hiệu / kết quả. Chỉ hiển thị sổ của BOT_STRATEGY_VERSION.
+thì không trả tín hiệu. /ketqua và /cachhoatdong công khai (Pan chốt
+2026-10-27: kết quả — kể cả lỗ — ai cũng xem được TRƯỚC khi quyết định đồng ý,
+không phải nộp đồng ý mới thấy). Chỉ hiển thị sổ của BOT_STRATEGY_VERSION.
 
 Chạy: python -m bot   (env bắt buộc: xem bot/config.py)
 """
@@ -115,8 +117,7 @@ class BotHandlers:
         await self._reply(update, texts.SUBSCRIBED_ON if new else texts.SUBSCRIBED_OFF)
 
     async def ketqua(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        if not await self._consented(update):
-            return
+        # Công khai: không gọi _consented (xem docstring module).
         version = self.settings.strategy_version
         async with self.sf() as s:
             rows = await db.outcome_rows(s, version)

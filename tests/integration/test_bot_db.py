@@ -163,12 +163,16 @@ async def talk(sf, *messages: tuple[int, str]) -> list[tuple[int, str]]:
 
 async def test_chua_dong_y_thi_khong_tra_tin_hieu(sf):
     await add_signal(sf)
-    sent = await talk(sf, (7, "/tinhieu btc"), (7, "/dongy"), (7, "/ketqua"))
-    assert [t for _, t in sent] == [
+    sent = await talk(
+        sf, (7, "/tinhieu btc"), (7, "/dongy"), (7, "/theodoi"), (7, "/ketqua")
+    )
+    assert [t for _, t in sent[:3]] == [
         texts.NEED_CONSENT,
         texts.NEED_START,  # chưa /start → chưa được hiển thị điều khoản
         texts.NEED_CONSENT,
     ]
+    # /ketqua công khai (Pan chốt 2026-10-27): người chưa đồng ý vẫn xem được
+    assert "Chưa có tín hiệu nào" in sent[3][1]
 
 
 async def test_start_dongy_ghi_hash_dieu_khoan_roi_tra_bang_gia_tu_so(sf):
@@ -216,7 +220,7 @@ async def test_theodoi_bat_tat(sf):
 
 
 async def test_ketqua_co_so_am_va_chi_version_cua_bot(sf):
-    await add_user(sf, 7)
+    # user 7 KHÔNG có trong bot_users (chưa /start, chưa /dongy): /ketqua công khai
     sid, _ = await add_signal(sf)
     sid2, _ = await add_signal(sf, coin="ETHUSDT")
     other, _ = await add_signal(sf, strategy_version="v9.9")
@@ -226,11 +230,12 @@ async def test_ketqua_co_so_am_va_chi_version_cua_bot(sf):
             await s.execute(
                 insert(SignalOutcome).values(
                     signal_id=signal_id,
-                    evaluator_version="e1",
+                    evaluator_version="e2",
                     outcome=outcome,
                     exit_time=AS_OF + timedelta(hours=5),
                     exit_price=66000.0,
                     return_pct=ret,
+                    bh_return_pct=-1.8,
                     bars_to_exit=20,
                     fwd_return_4h=-0.5,
                     fwd_return_24h=-1.0,
@@ -243,6 +248,7 @@ async def test_ketqua_co_so_am_va_chi_version_cua_bot(sf):
     assert "có lệnh: 2" in text
     assert "-1.27%" in text  # (−2.04 − 0.5) / 2; lệnh v9.9 (+50 %) không lẫn vào
     assert "+50" not in text
+    assert "cùng phí): TB -1.80%" in text
 
 
 async def test_ketqua_chua_co_du_lieu(sf):
