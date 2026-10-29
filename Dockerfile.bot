@@ -8,7 +8,10 @@
 # Chỉ chép đúng các file bot cần từ data_pipeline/ (models, symbols, logger):
 # nếu bot lỡ import thêm module khác (vd data_pipeline.binance), image này
 # fail NGAY lúc khởi động thay vì âm thầm kéo phụ thuộc nặng vào.
-FROM python:3.11-slim
+# Nợ #23: ghim theo DIGEST (index amd64 + arm64). Tag python:3.11-slim được nhà
+# phát hành build lại (28/10: cùng Python 3.11.18, bản vá Debian mới) → không
+# ghim thì mỗi lần build ra base khác. Nâng base = đổi digest CÓ CHỦ ĐÍCH.
+FROM python:3.11-slim@sha256:673719e071ecf27434fd2635bbd8d00f49f4fdd81f243143438a42ced8bedf60
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
