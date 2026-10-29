@@ -32,6 +32,7 @@ from data_pipeline.logger import get_logger
 logger = get_logger(__name__)
 
 FALLBACK_MESSAGE = "Phần giải thích tạm thời không khả dụng; tín hiệu vẫn được ghi nhận như bình thường."
+BLOCKED_LOG_CHARS = 400  # đủ cho 2-4 câu giải thích của 3b
 ExplanationStatus = Literal["ok", "llm_error", "guardrail_blocked"]
 _INFRA_ERRORS = (
     requests.RequestException,
@@ -121,8 +122,13 @@ def explain_message(
         if g.ok:
             return ExplanationResult("ok", g.text, model, attempt)
         violations = g.violations or ["rỗng sau khi bỏ disclaimer"]
+        # Ghi kèm văn bản bị chặn (cắt ngắn): văn bản không lưu ở DB, thiếu nó
+        # thì muốn biết chặn đúng hay nhầm phải chạy lại LLM với đúng seed (vụ
+        # SOL 2026-10-27 — chặn ĐÚNG, mất 1 lượt tái hiện mới biết).
+        snippet = " ".join(res.text.split())[:BLOCKED_LOG_CHARS]
         logger.warning(
-            f"[ADVISORY] {coin}: lần {attempt} vi phạm guardrail {violations}"
+            f"[ADVISORY] {coin}: lần {attempt} vi phạm guardrail {violations} — "
+            f"văn bản: {snippet!r}"
         )
     return ExplanationResult(
         "guardrail_blocked", None, model, max_attempts, violations=violations

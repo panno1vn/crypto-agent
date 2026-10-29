@@ -98,6 +98,22 @@ def test_vi_pham_het_luot_thi_guardrail_blocked():
     assert r.violations == ["đảm bảo"]
 
 
+def test_bi_chan_thi_log_kem_van_ban_cat_ngan(caplog):
+    # vụ SOL 2026-10-27: log chỉ có nhãn → phải chạy lại LLM mới biết chặn đúng/nhầm
+    from agent.advisory import BLOCKED_LOG_CHARS
+
+    long_text = "Tín hiệu cho thấy nên bán\n(short).  " + "x" * 1000
+    c = StubClient([long_text, "Lãi đảm bảo."])
+    explain_signal(c, _signal(), _setup(), [], ref_price=63085.82, max_attempts=2)
+    lines = [r.getMessage() for r in caplog.records if "vi phạm guardrail" in r.message]
+    assert len(lines) == 2
+    assert (
+        "văn bản: 'Tín hiệu cho thấy nên bán (short). xxx" in lines[0]
+    )  # gộp khoảng trắng
+    assert len(lines[0].split("văn bản: ")[1]) <= BLOCKED_LOG_CHARS + 2  # + 2 dấu nháy
+    assert "văn bản: 'Lãi đảm bảo.'" in lines[1]
+
+
 def test_llm_loi_thi_llm_error_khong_raise():
     c = StubClient([RuntimeError("LLM trả nội dung rỗng")])
     r = explain_signal(c, _signal(), _setup(), [], ref_price=63085.82)
