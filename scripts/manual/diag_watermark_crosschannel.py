@@ -27,18 +27,15 @@ trong log retriever.py thật).
 from __future__ import annotations
 
 import asyncio
-import os
 
 import asyncpg
 
+from rag.config import get_db_dsn
 from rag.vector_store import get_collection  # VERIFY: tên hàm
 
-DSN = (
-    f"postgresql://{os.getenv('POSTGRES_USER', 'admin')}:"
-    f"{os.getenv('POSTGRES_PASSWORD', '***')}@"
-    f"{os.getenv('POSTGRES_HOST', 'localhost')}:5432/"
-    f"{os.getenv('POSTGRES_DB', 'crypto_agent')}"
-)
+# DSN từ env bắt buộc (rag.config, nợ #18). Trước 2026-10-29 ghi cứng mật
+# khẩu làm giá trị mặc định (luật 2 + luật 4).
+DSN = get_db_dsn()
 
 STUCK_IDS = [13791, 13792]
 

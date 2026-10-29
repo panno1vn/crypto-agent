@@ -1,21 +1,23 @@
 # scripts/test_backtest_data.py (file tạm, không cần present_files)
 import asyncio
+import os
 from datetime import datetime, timedelta
 
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from rag.config import get_db_dsn
 from technical_analysis.backtest import backtest_confluence_signal, run_experiment
 from technical_analysis.backtest_data import build_confluence_signal_series
-
-DB_DSN = "postgresql+asyncpg://admin:***@localhost:5432/crypto_agent"  # dùng đúng DSN dev thật của bạn
-
-import os  # noqa: E402
 
 run_suffix = os.environ.get("RUN_TAG", "1")
 
 
 async def main():
-    engine = create_async_engine(DB_DSN)
+    # DSN từ env bắt buộc (rag.config, nợ #18) — trước 2026-10-29 file này ghi
+    # cứng user/mật khẩu Postgres (luật 4: không commit secret).
+    engine = create_async_engine(
+        get_db_dsn().replace("postgresql://", "postgresql+asyncpg://", 1)
+    )
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
     end = datetime(2026, 7, 12, 0, 0, 0)
