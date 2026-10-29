@@ -339,7 +339,7 @@ async def _sync_pairs(
     retry.
     """
     client = await AsyncClient.create(
-        api_key=BINANCE_API_KEY, api_secret=BINANCE_SECRET
+        api_key=BINANCE_API_KEY, api_secret=BINANCE_SECRET  # gitleaks:allow (tên biến)
     )
 
     success_count = 0

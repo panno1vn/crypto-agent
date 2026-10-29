@@ -11,3 +11,9 @@ repos:
     rev: 6.1.0
     hooks:
     -   id: flake8
+# Luật 4 (không commit secret): quét phần ĐANG STAGE; luật riêng + bỏ qua ở
+# .gitleaks.toml, phát hiện lịch sử đã xử lý ở .gitleaksignore (2026-10-29).
+-   repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+    -   id: gitleaks

@@ -1,0 +1,60 @@
+# .gitleaks.toml — luật gitleaks của repo (2026-10-29, luật 4: không commit secret)
+#
+# Chạy tự động trong pre-commit (.pre-commit-config.yaml, hook `gitleaks`:
+# chỉ quét phần THAY ĐỔI đang stage). Quét cả lịch sử bằng tay:
+#   docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --redact
+# Phát hiện lịch sử đã xử lý (đổi secret / báo nhầm) ghi ở .gitleaksignore.
+
+[extend]
+useDefault = true
+
+# Luật mặc định KHÔNG bắt mật khẩu trong chuỗi kết nối DB: 2026-10-29 mật khẩu
+# Postgres thật nằm trong 6 file / 5 commit mà quét mặc định ra 0 (đã đổi mật khẩu).
+[[rules]]
+id = "dsn-mat-khau"
+description = "Chuỗi kết nối DB có mật khẩu (postgresql://user:MAT_KHAU@host)"
+regex = '''(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|amqp)(?:\+[a-z0-9]+)?://[^:@\s/'"]+:([^@\s'"]+)@'''
+secretGroup = 1
+keywords = ["postgres", "mysql", "mariadb", "mongodb", "redis", "amqp"]
+
+# Secret làm GIÁ TRỊ MẶC ĐỊNH (vi phạm luôn luật 2 — mặc định im lặng): cùng vụ
+# 2026-10-29, mật khẩu nằm ở `${POSTGRES_PASSWORD:-…}` (compose) và
+# `os.getenv("POSTGRES_PASSWORD", "…")` (3 script) — luật DSN ở trên không bắt.
+[[rules]]
+id = "mat-khau-mac-dinh-shell"
+description = "Secret làm giá trị mặc định ${VAR:-...} (compose / shell)"
+regex = '''(?i)\$\{[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_KEY|PRIVATE_KEY)[A-Z0-9_]*:-([^}\s]+)\}'''
+secretGroup = 1
+keywords = ["password", "passwd", "secret", "token", "api_key", "private_key"]
+
+[[rules]]
+id = "mat-khau-mac-dinh-python"
+description = "Secret làm giá trị mặc định os.getenv/environ.get(\"..PASSWORD..\", \"...\")"
+regex = '''(?i)(?:getenv|environ\.get)\(\s*['"][A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_KEY|PRIVATE_KEY)[A-Z0-9_]*['"]\s*,\s*['"]([^'"]+)['"]'''
+secretGroup = 1
+keywords = ["password", "passwd", "secret", "token", "api_key", "private_key"]
+
+# ---- Bỏ qua TOÀN CỤC (áp cho mọi luật). KHÔNG dùng [[rules.allowlists]] ở đây:
+# trong TOML nó gắn vào luật [[rules]] đứng NGAY TRƯỚC (lỗi thật 2026-10-29: chèn
+# luật mới làm luật DSN mất hết phần bỏ qua).
+# Giá trị giữ chỗ / che, không phải mật khẩu: ${VAR} (compose), {bien} (f-string),
+# *** (đã che), và chữ giữ chỗ kiểu "pass", "password", "your_secure_password".
+[[allowlists]]
+description = "Giá trị giữ chỗ / che"
+regexTarget = "secret"
+regexes = [
+  '''^\$\{[A-Za-z_][A-Za-z0-9_]*\}$''',
+  '''^\{[^}]*\}$''',
+  '''^\*+$''',
+  '''^(?:pass|password|your_secure_password|secret|changeme)$''',
+]
+
+# Test dùng mật khẩu GIẢ có chủ đích (kiểm che DSN, kiểm dựng DSN, DB test cục bộ).
+[[allowlists]]
+description = "Test dùng mật khẩu giả có chủ đích"
+paths = [
+  '''^tests/''',
+  '''^conftest\.py$''',
+  # chỉ chứa fingerprint commit:file:luật:dòng — hash commit dài bị generic-api-key bắt nhầm
+  '''^\.gitleaksignore$''',
+]

@@ -22,7 +22,7 @@ class FinBERTAnalyzer:
         self.pipe = pipeline(
             "sentiment-analysis",
             model="ProsusAI/finbert",
-            tokenizer="ProsusAI/finbert",
+            tokenizer="ProsusAI/finbert",  # gitleaks:allow (tên model HF)
             device=device,
         )
         logger.info("[FINBERT] Đã load ProsusAI/finbert.")
