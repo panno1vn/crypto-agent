@@ -59,10 +59,20 @@ def test_env_rong_cung_tinh_la_thieu(clean_env):
         load_llm_config()
 
 
-def test_bedrock_chua_lam_raise_ro_rang(clean_env):
+def test_bedrock_bat_buoc_aws_region_khong_can_ollama_url(clean_env):
+    clean_env.delenv("AWS_REGION", raising=False)
     clean_env.setenv("LLM_PROVIDER", "bedrock")
-    with pytest.raises(LLMConfigError, match="tuần 7"):
+    clean_env.setenv("LLM_MODEL", "apac.amazon.nova-micro-v1:0")
+    with pytest.raises(LLMConfigError, match="AWS_REGION"):
         load_llm_config()
+    clean_env.setenv("AWS_REGION", "ap-southeast-1")
+    cfg = load_llm_config()
+    assert (cfg.provider, cfg.model, cfg.region, cfg.base_url) == (
+        "bedrock",
+        "apac.amazon.nova-micro-v1:0",
+        "ap-southeast-1",
+        "",
+    )
 
 
 def test_provider_la_raise(clean_env):
