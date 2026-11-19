@@ -1,6 +1,8 @@
 # constraints-airflow.txt — KHÓA mọi phụ thuộc (kể cả gián tiếp) của image Airflow
 # (nợ #23, 2026-10-27). Sinh từ image ĐÃ KIỂM (6cd15fcb421e, deploy 2026-10-27
-# 11:40 UTC: pip check sạch, DagBag 9/0, dag_monitor 10/10 xanh):
+# 11:40 UTC: pip check sạch, DagBag 9/0, dag_monitor 10/10 xanh).
+# 2026-11-19 (D-2026-11-19c, gỡ provider amazon, boto3 1.43.124): image c02b7c68b5ec,
+# `pip freeze --all` = file này từng dòng (378 gói). Cách sinh:
 #   docker exec crypto_airflow python -m pip freeze --all | grep -v '^pip==' >> constraints-airflow.txt
 # Vì sao: requirements-airflow.txt chỉ ghim gói trực tiếp → mỗi lần build kéo bản
 # mới của gói gián tiếp (27/10: setuptools/click/dateparser… khác image 2 tháng
@@ -8,7 +10,6 @@
 # `-c constraints-airflow.txt`. Đổi requirements-airflow.txt → build, kiểm, SINH LẠI file này.
 adal==1.2.7
 adlfs==2023.10.0
-aiobotocore==2.9.0
 aiofiles==23.2.1
 aiohttp==3.8.6
 aioitertools==0.11.0
@@ -19,7 +20,6 @@ annotated-doc==0.0.5
 annotated-types==0.7.0
 anyio==4.1.0
 apache-airflow==2.8.0
-apache-airflow-providers-amazon==8.13.0
 apache-airflow-providers-celery==3.5.0
 apache-airflow-providers-cncf-kubernetes==7.11.0
 apache-airflow-providers-common-io==1.1.0
@@ -82,8 +82,8 @@ bcrypt==4.1.2
 beautifulsoup4==4.12.2
 billiard==4.2.0
 blinker==1.7.0
-boto3==1.33.13
-botocore==1.33.13
+boto3==1.43.124
+botocore==1.43.124
 cachelib==0.9.0
 cachetools==5.3.2
 cattrs==23.2.3
@@ -311,7 +311,6 @@ pytzdata==2020.1
 pyvi==0.1.1
 PyYAML==6.0.1
 redis==4.6.0
-redshift-connector==2.0.918
 referencing==0.32.0
 regex==2026.9.29
 requests==2.31.0
@@ -323,7 +322,7 @@ rich==13.9.4
 rich-argparse==1.4.0
 rpds-py==0.13.2
 rsa==4.9
-s3transfer==0.8.2
+s3transfer==0.19.3
 safetensors==0.8.0
 scikit-learn==1.9.1
 scipy==1.17.1
@@ -346,7 +345,6 @@ soupsieve==2.5
 SQLAlchemy==1.4.50
 sqlalchemy-bigquery==1.9.0
 SQLAlchemy-JSONField==1.0.2
-sqlalchemy-redshift==0.8.14
 sqlalchemy-spanner==1.6.2
 SQLAlchemy-Utils==0.41.1
 sqlparse==0.4.4
@@ -378,7 +376,6 @@ uritemplate==4.1.1
 urllib3==2.0.6
 vine==5.1.0
 virtualenv==20.25.0
-watchtower==3.0.1
 wcwidth==0.2.12
 websocket-client==1.7.0
 websockets==17.3

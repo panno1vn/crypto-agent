@@ -16,6 +16,15 @@
 # Nợ #23: ghim theo DIGEST (index đa kiến trúc: amd64 + arm64) — tag có thể bị
 # build lại phía nhà phát hành. = base của image đã kiểm (2026-10-29).
 FROM apache/airflow:2.8.0-python3.11@sha256:51f1c3c82254930035764b54548eb884c2f7302246a7156302e7f95f5d67bdff
+
+# D-2026-11-19c: provider amazon có sẵn trong image gốc, dự án KHÔNG dùng (không
+# file .py nào import airflow.providers.amazon). aiobotocore 2.9.0 đi kèm ghim
+# botocore 1.33.x — chưa có Bedrock Converse API. Gỡ TRƯỚC bước cài: pip không
+# kiểm gói đã cài sẵn khi nâng botocore → nếu gỡ sau, image đi qua trạng thái
+# aiobotocore vỡ. redshift-connector/watchtower/sqlalchemy-redshift chỉ provider cần.
+RUN pip uninstall -y apache-airflow-providers-amazon aiobotocore \
+    redshift-connector watchtower sqlalchemy-redshift
+
 COPY requirements-airflow.txt constraints-airflow.txt /
 
 # Nợ #23 (2026-10-27): -c khóa cả gói GIÁN TIẾP theo image đã kiểm → build lại
