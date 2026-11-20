@@ -26,7 +26,35 @@ from typing import Callable
 
 from agent.alerting import alert_config, heartbeat_url
 from agent.ledger_publish import publish_config
+from agent.llm_config import get_llm_client
 from rag.config import get_db_dsn
+
+# = tên TelegramClient("crypto_session_dag_catchup") trong
+# dags/dag_telegram_realtime.py (tên tương đối → file ở thư mục làm việc của
+# task = AIRFLOW_HOME, nơi compose bind-mount file session).
+# tests/unit/test_preflight_env.py kiểm hai chỗ còn khớp.
+TELEGRAM_SESSION_FILE = "crypto_session_dag_catchup.session"
+
+
+def telegram_session_file() -> Path:
+    """
+    Bind mount một FILE mà nguồn trên host không tồn tại → Docker tạo THƯ MỤC
+    rỗng ở cả hai đầu, container vẫn chạy (kiểm 2026-11-20 trên Docker Desktop,
+    kể cả long syntax `create_host_path: false`). Telethon gặp session không
+    dùng được thì tạo session RỖNG rồi treo chờ OTP (bẫy đã biết, CLAUDE.md).
+    """
+    home = (os.environ.get("AIRFLOW_HOME") or "").strip()
+    if not home:
+        raise RuntimeError("Thiếu env AIRFLOW_HOME (chạy preflight TRONG container)")
+    path = Path(home) / TELEGRAM_SESSION_FILE
+    if not path.is_file():
+        kind = "là THƯ MỤC" if path.is_dir() else "không tồn tại"
+        raise RuntimeError(
+            f"{path} {kind} — file session nguồn trên host thiếu khi tạo container"
+        )
+    if path.stat().st_size == 0:
+        raise RuntimeError(f"{path} rỗng — session chưa đăng nhập")
+    return path
 
 
 def ledger_dir_writable() -> Path:
@@ -50,6 +78,11 @@ CHECKS: tuple[tuple[str, Callable[[], object]], ...] = (
     ("Kênh cảnh báo (agent.alerting.alert_config)", alert_config),
     ("Thư mục hash ngày (LEDGER_DIR ghi được)", ledger_dir_writable),
     ("Heartbeat ngoài (agent.alerting.heartbeat_url)", heartbeat_url),
+    # Chỉ dựng client, KHÔNG gọi mạng: bedrock → đủ AWS_REGION + tìm thấy
+    # credential (IAM role trên EC2); ollama → đủ OLLAMA_BASE_URL. Trước
+    # 2026-11-20 thiếu credential chỉ lộ ở lượt advisory đầu tiên (llm_error).
+    ("LLM (agent.llm_config.get_llm_client)", get_llm_client),
+    ("File session Telegram (AIRFLOW_HOME)", telegram_session_file),
 )
 
 
