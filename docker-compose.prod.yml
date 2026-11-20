@@ -1,0 +1,179 @@
+# docker-compose.prod.yml — stack PRODUCTION trên EC2 (go-live 8/12/2026,
+# D-2026-11-19a/b). docs/context/14_deploy_checklist.md là thứ tự dựng.
+#
+# File ĐỨNG RIÊNG, không phải override của docker-compose.yml (dev):
+# - override chỉ CỘNG được ports/volumes (gỡ cổng cần `!reset`, Compose >= 2.24)
+#   và không xóa được service (mlflow) → phải đọc 2 file mới biết cái gì chạy;
+# - thêm cổng / service thử nghiệm ở dev không lan sang prod.
+# Cái giá là lặp cấu hình → tests/unit/test_compose_prod.py chặn trôi lệch:
+# env Airflow/bot dev ⊆ prod (khác biệt được liệt kê), cổng chỉ 127.0.0.1,
+# image ghim digest, mọi biến `${X:?}`, không MLflow.
+#
+# Dùng (thư mục = bản checkout của một TAG, checklist 14 §0):
+#   docker compose -f docker-compose.prod.yml config -q     # thiếu env → dừng
+#   docker compose -f docker-compose.prod.yml up -d --build
+#   docker exec crypto_airflow python -m agent.preflight_env
+#   docker exec -w /opt/airflow crypto_airflow alembic upgrade head
+#
+# Khác dev:
+# - Không MLflow (chỉ dùng khi đo, ở máy dev), không Ollama.
+# - LLM cố định trong file này (D-2026-11-20a): đổi model = commit có review,
+#   không sửa .env trên server.
+# - Credential Bedrock = IAM role của EC2, KHÔNG có AWS_ACCESS_KEY_ID trong .env.
+#   Container lấy role qua IMDSv2 → instance phải đặt hop limit >= 2
+#   (checklist 14 §0); thiếu thì preflight_env báo nhóm LLM "credential".
+# - Mọi cổng bind 127.0.0.1: Docker tự chèn luật iptables, KHÔNG đi qua ufw →
+#   bind 0.0.0.0 + security group lỏng = Postgres lộ ra internet. Vào UI Airflow
+#   bằng SSH tunnel: ssh -L 8081:127.0.0.1:8081 <ec2>.
+# - Cảnh báo bắt buộc qua Telegram; bot nằm chung file.
+# - Bind mount một FILE mà nguồn không tồn tại → Docker tạo THƯ MỤC rỗng, kể cả
+#   long syntax `create_host_path: false` (kiểm 2026-11-20, Docker Desktop) →
+#   không trông vào compose; preflight_env kiểm file session.
+
+name: crypto-agent
+
+x-logging: &logging
+  # json-file mặc định KHÔNG giới hạn → chạy 24/7 thì đầy đĩa (bot: Pan 2026-10-27).
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    # tag để người đọc, digest quyết định (index đa kiến trúc có linux/arm64/v8,
+    # = image đang chạy ở local, kiểm `docker buildx imagetools inspect` 2026-11-20)
+    image: postgres:15-alpine@sha256:cd17e2ac98240fce1541ad2a803b34009b4eea5aec8a832363cdc7eca62e722e
+    container_name: crypto_postgres
+    restart: always
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Thiếu POSTGRES_DB trong .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Thiếu POSTGRES_USER trong .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Thiếu POSTGRES_PASSWORD trong .env}
+      POSTGRES_MULTIPLE_DATABASES: ${POSTGRES_DB:?Thiếu POSTGRES_DB trong .env},airflow_db
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init-multi-db.sh:/docker-entrypoint-initdb.d/init-multi-db.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:?Thiếu POSTGRES_USER} -d ${POSTGRES_DB:?Thiếu POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+
+  airflow:
+    build:
+      context: .
+      dockerfile: Dockerfile.airflow
+    container_name: crypto_airflow
+    restart: always
+    command: standalone
+    environment:
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:?Thiếu POSTGRES_USER}:${POSTGRES_PASSWORD:?Thiếu POSTGRES_PASSWORD}@postgres:5432/airflow_db
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+      # Dev còn `:-` (nợ). Prod bắt buộc: thiếu thì Airflow lưu connection/
+      # variable KHÔNG mã hóa trong airflow_db. Sinh MỚI cho server (D-2026-10-29c).
+      AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:?Thiếu AIRFLOW_FERNET_KEY (sinh mới cho server)}
+      PYTHONPATH: /opt/airflow
+      POSTGRES_USER: ${POSTGRES_USER:?Thiếu POSTGRES_USER trong .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Thiếu POSTGRES_PASSWORD trong .env}
+      POSTGRES_DB: ${POSTGRES_DB:?Thiếu POSTGRES_DB trong .env}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      # Tài khoản Telegram RIÊNG của server (D3); dev để trống được, prod thì không.
+      TELEGRAM_API_ID: ${TELEGRAM_API_ID:?Thiếu TELEGRAM_API_ID (tài khoản Telegram của server)}
+      TELEGRAM_API_HASH: ${TELEGRAM_API_HASH:?Thiếu TELEGRAM_API_HASH (tài khoản Telegram của server)}
+      SENTIMENT_ENGAGEMENT_SCALE: "40"
+      CHROMA_HOST: chroma
+      CHROMA_PORT: "8000"
+      CHROMA_COLLECTION: telegram_messages
+      # Phải khớp giá trị lúc dựng collection (EnrichFingerprintMismatchError).
+      ENRICH_INCLUDE_TIME: "false"
+      ENRICH_INCLUDE_ENGAGEMENT: "false"
+      STRATEGY_VERSION: ${STRATEGY_VERSION:?Thiếu STRATEGY_VERSION (v1.0 từ go-live)}
+      # D-2026-11-20a: Nova Lite, ngữ cảnh v5, region của D-2026-10-30a.
+      LLM_PROVIDER: bedrock
+      LLM_MODEL: apac.amazon.nova-lite-v1:0
+      AWS_REGION: ap-southeast-1
+      LEDGER_DIR: /opt/airflow/ledger
+      LEDGER_PUBLISH: ${LEDGER_PUBLISH:?Thiếu LEDGER_PUBLISH (git khi đã có repo crypto-agent-ledger, none khi chưa)}
+      # Đường dẫn TRONG container (thư mục ./secrets/ledger mount read-only);
+      # chỉ đọc khi LEDGER_PUBLISH=git. Khóa: chủ uid 50000, chmod 600 (ssh từ
+      # chối khóa người khác đọc được).
+      LEDGER_SSH_KEY: /run/secrets/ledger/id_ed25519
+      LEDGER_SSH_KNOWN_HOSTS: /run/secrets/ledger/known_hosts
+      # Prod không có lựa chọn "log": không ai đọc log server lúc 3 giờ sáng.
+      ALERT_CHANNEL: telegram
+      ALERT_BOT_TOKEN: ${ALERT_BOT_TOKEN:?Thiếu ALERT_BOT_TOKEN (bot cảnh báo, token mới cho server)}
+      ALERT_CHAT_ID: ${ALERT_CHAT_ID:?Thiếu ALERT_CHAT_ID}
+      HEARTBEAT_URL: ${HEARTBEAT_URL:?Thiếu HEARTBEAT_URL (check healthchecks.io MỚI cho server)}
+    ports:
+      - "127.0.0.1:8081:8080"
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./data_pipeline:/opt/airflow/data_pipeline
+      - ./technical_analysis:/opt/airflow/technical_analysis
+      - ./nlp:/opt/airflow/nlp
+      - ./rag:/opt/airflow/rag
+      - ./agent:/opt/airflow/agent
+      - ./ledger:/opt/airflow/ledger
+      - ./models:/opt/airflow/models:ro
+      - ./logs/airflow:/opt/airflow/logs
+      - ./crypto_session_dag_catchup.session:/opt/airflow/crypto_session_dag_catchup.session
+      - huggingface_cache:/home/airflow/.cache/huggingface
+      # Chỉ ở prod: migration chạy TRONG container (alembic 1.13.0 của image
+      # đọc được bộ migration: upgrade head từ DB trống OK 2026-11-20) → không
+      # cần venv Python trên host EC2.
+      - ./migrations:/opt/airflow/migrations:ro
+      - ./alembic.ini:/opt/airflow/alembic.ini:ro
+      - ./secrets/ledger:/run/secrets/ledger:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      chroma:
+        condition: service_started
+    logging: *logging
+
+  chroma:
+    # index đa kiến trúc có linux/arm64 (kiểm 2026-11-20); = image local.
+    image: chromadb/chroma:1.5.9@sha256:1e0b73a187a28757c572acba508c46f48c9e8b0acaf5c20e6d95cdedce1acdf6
+    container_name: crypto_chroma
+    restart: always
+    # Không publish cổng: chỉ Airflow gọi, qua mạng nội bộ compose.
+    volumes:
+      - chroma_data:/data
+    environment:
+      IS_PERSISTENT: "TRUE"
+      ANONYMIZED_TELEMETRY: "FALSE"
+    logging: *logging
+
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile.bot
+    container_name: crypto_bot
+    restart: always
+    environment:
+      # Token bot PRODUCTION; chỉ một tiến trình được long-poll một token
+      # (chạy song song ở local → Telegram trả Conflict).
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Thiếu TELEGRAM_BOT_TOKEN (bot production)}
+      # Dev có biến riêng; prod dùng CHUNG biến với Airflow → bot không thể
+      # đọc sổ của version khác version đang ghi.
+      BOT_STRATEGY_VERSION: ${STRATEGY_VERSION:?Thiếu STRATEGY_VERSION}
+      POSTGRES_USER: ${POSTGRES_USER:?Thiếu POSTGRES_USER trong .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Thiếu POSTGRES_PASSWORD trong .env}
+      POSTGRES_DB: ${POSTGRES_DB:?Thiếu POSTGRES_DB trong .env}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging: *logging
+
+volumes:
+  postgres_data:
+  huggingface_cache:
+  chroma_data:

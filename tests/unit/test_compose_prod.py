@@ -1,0 +1,112 @@
+"""
+tests/unit/test_compose_prod.py
+
+docker-compose.prod.yml đứng riêng (không override dev) → cấu hình bị lặp, dễ
+trôi lệch. Các bất biến dưới đây là lý do file prod tồn tại (2026-11-20).
+Đọc YAML thô (không nội suy env) → không cần .env, không cần Docker.
+"""
+
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).parents[2]
+PROD_RAW = (ROOT / "docker-compose.prod.yml").read_text()
+PROD = yaml.safe_load(PROD_RAW)
+DEV = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+DEV_BOT = yaml.safe_load((ROOT / "docker-compose.bot.yml").read_text())
+
+SVC = PROD["services"]
+
+
+def _targets(service: dict) -> set[str]:
+    return {v.split(":")[1] for v in service["volumes"]}
+
+
+def test_chi_4_service_khong_mlflow_ollama():
+    assert set(SVC) == {"postgres", "airflow", "chroma", "bot"}
+
+
+def test_moi_bien_env_deu_bat_buoc():
+    # luật 2: không `${X:-mặc định}`, không `${X}` trần (thiếu → chuỗi rỗng im lặng)
+    code = "\n".join(
+        ln for ln in PROD_RAW.splitlines() if not ln.lstrip().startswith("#")
+    )
+    refs = re.findall(r"\$\{[^}]*\}", code)
+    assert refs, "phải có biến env"
+    bad = [r for r in refs if not re.fullmatch(r"\$\{[A-Z0-9_]+:\?[^}]+\}", r)]
+    assert bad == []
+
+
+@pytest.mark.parametrize("name", sorted(SVC))
+def test_cong_chi_bind_127(name):
+    for p in SVC[name].get("ports", []):
+        assert str(p).startswith("127.0.0.1:"), f"{name}: {p}"
+
+
+@pytest.mark.parametrize("name", sorted(n for n, s in SVC.items() if "image" in s))
+def test_image_ghim_digest(name):
+    assert re.search(r"@sha256:[0-9a-f]{64}$", SVC[name]["image"])
+
+
+@pytest.mark.parametrize("name", sorted(SVC))
+def test_moi_service_xoay_vong_log(name):
+    opts = SVC[name]["logging"]["options"]
+    assert opts["max-size"] and opts["max-file"]
+
+
+def test_llm_co_dinh_nova_lite_khong_key_trong_env():
+    env = SVC["airflow"]["environment"]
+    # D-2026-11-20a + D-2026-10-30a
+    assert env["LLM_PROVIDER"] == "bedrock"
+    assert env["LLM_MODEL"] == "apac.amazon.nova-lite-v1:0"
+    assert env["AWS_REGION"] == "ap-southeast-1"
+    for s in SVC.values():
+        keys = set(s.get("environment", {}))
+        assert not keys & {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}  # IAM role
+
+
+def test_canh_bao_bat_buoc_telegram_va_fernet():
+    env = SVC["airflow"]["environment"]
+    assert env["ALERT_CHANNEL"] == "telegram"
+    assert env["AIRFLOW__CORE__FERNET_KEY"].startswith("${AIRFLOW_FERNET_KEY:?")
+
+
+def test_env_airflow_khong_troi_lech_voi_dev():
+    # Thêm biến vào dev mà quên prod → đỏ ở đây, không đỏ lúc 3 giờ sáng trên EC2.
+    dev = set(DEV["services"]["airflow"]["environment"])
+    prod = set(SVC["airflow"]["environment"])
+    assert dev - prod == {"OLLAMA_BASE_URL"}  # prod dùng Bedrock
+    assert prod - dev == {"AWS_REGION"}
+
+
+def test_env_bot_khong_troi_lech_voi_dev():
+    assert set(DEV_BOT["services"]["bot"]["environment"]) == set(
+        SVC["bot"]["environment"]
+    )
+    # prod: bot đọc đúng version Airflow đang ghi
+    assert SVC["bot"]["environment"]["BOT_STRATEGY_VERSION"].startswith(
+        "${STRATEGY_VERSION:?"
+    )
+
+
+def test_mount_airflow_dev_deu_co_o_prod():
+    dev = _targets(DEV["services"]["airflow"])
+    prod = _targets(SVC["airflow"])
+    assert dev <= prod, dev - prod
+    assert prod - dev == {
+        "/opt/airflow/migrations",
+        "/opt/airflow/alembic.ini",
+        "/run/secrets/ledger",
+    }
+
+
+def test_khoa_ledger_nam_trong_thu_muc_mount_chi_doc():
+    env = SVC["airflow"]["environment"]
+    for k in ("LEDGER_SSH_KEY", "LEDGER_SSH_KNOWN_HOSTS"):
+        assert env[k].startswith("/run/secrets/ledger/")
+    assert "./secrets/ledger:/run/secrets/ledger:ro" in SVC["airflow"]["volumes"]
+    gitignore = (ROOT / ".gitignore").read_text().splitlines()
+    assert "/secrets/" in gitignore  # luật 4

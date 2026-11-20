@@ -41,3 +41,6 @@ data/ablation_cache*/
 
 # Hash ngày của sổ tín hiệu (dag_ledger_daily) — sẽ là bản clone repo công khai riêng (M3)
 ledger/
+
+# Khóa/known_hosts mount vào container prod (docker-compose.prod.yml: ./secrets/ledger) — luật 4
+/secrets/
