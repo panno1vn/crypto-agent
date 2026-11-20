@@ -11,11 +11,16 @@
 #
 # Dùng (thư mục = bản checkout của một TAG, checklist 14 §0):
 #   docker compose -f docker-compose.prod.yml config -q     # thiếu env → dừng
-#   docker compose -f docker-compose.prod.yml up -d --build
+#   docker compose -f docker-compose.prod.yml up -d --build   # migrate chạy trước airflow/bot
 #   docker exec crypto_airflow python -m agent.preflight_env
-#   docker exec -w /opt/airflow crypto_airflow alembic upgrade head
+#   docker compose -f docker-compose.prod.yml logs migrate     # "db_roles: check OK"
 #
 # Khác dev:
+# - Role DB tách (agent/db_roles.py, lớp 2 của sổ): airflow = crypto_app (sổ chỉ
+#   SELECT/INSERT), bot = bot_rw, metadata Airflow = airflow_meta. Mật khẩu
+#   superuser (POSTGRES_PASSWORD) CHỈ có ở postgres + migrate; container airflow/
+#   bot không leo lên được superuser. Service `migrate` (one-shot) chạy alembic
+#   rồi cấp quyền đúng MATRIX trước khi airflow/bot khởi động; lệch → không lên.
 # - Không MLflow (chỉ dùng khi đo, ở máy dev), không Ollama.
 # - LLM cố định trong file này (D-2026-11-20a): đổi model = commit có review,
 #   không sửa .env trên server.
@@ -63,6 +68,42 @@ services:
       retries: 10
     logging: *logging
 
+  migrate:
+    # One-shot, superuser: schema (alembic 1.13 của image) rồi role/quyền.
+    # Mỗi `up` đều chạy lại — cả hai bước idempotent. Migration vẫn phải tương
+    # thích code CŨ (airflow cũ còn chạy tới khi được tạo lại).
+    build:
+      context: .
+      dockerfile: Dockerfile.airflow
+    container_name: crypto_migrate
+    restart: "no"
+    command: ["bash", "-c", "alembic upgrade head && python -m agent.db_roles apply"]
+    environment:
+      # entrypoint image Airflow mặc định chờ DB metadata (`airflow db check`);
+      # migrate không dùng Airflow → bỏ bước chờ.
+      CONNECTION_CHECK_MAX_COUNT: "0"
+      PYTHONPATH: /opt/airflow
+      POSTGRES_USER: ${POSTGRES_USER:?Thiếu POSTGRES_USER trong .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Thiếu POSTGRES_PASSWORD trong .env}
+      POSTGRES_DB: ${POSTGRES_DB:?Thiếu POSTGRES_DB trong .env}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      # `openssl rand -hex 32` mỗi biến, 3 giá trị khác nhau (db_roles kiểm).
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?Thiếu APP_DB_PASSWORD (openssl rand -hex 32)}
+      BOT_DB_PASSWORD: ${BOT_DB_PASSWORD:?Thiếu BOT_DB_PASSWORD (openssl rand -hex 32)}
+      AIRFLOW_DB_PASSWORD: ${AIRFLOW_DB_PASSWORD:?Thiếu AIRFLOW_DB_PASSWORD (openssl rand -hex 32)}
+    volumes:
+      # alembic env.py cần data_pipeline.models + rag.config; db_roles ở agent/.
+      - ./migrations:/opt/airflow/migrations:ro
+      - ./alembic.ini:/opt/airflow/alembic.ini:ro
+      - ./data_pipeline:/opt/airflow/data_pipeline:ro
+      - ./rag:/opt/airflow/rag:ro
+      - ./agent:/opt/airflow/agent:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging: *logging
+
   airflow:
     build:
       context: .
@@ -71,15 +112,16 @@ services:
     restart: always
     command: standalone
     environment:
-      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:?Thiếu POSTGRES_USER}:${POSTGRES_PASSWORD:?Thiếu POSTGRES_PASSWORD}@postgres:5432/airflow_db
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow_meta:${AIRFLOW_DB_PASSWORD:?Thiếu AIRFLOW_DB_PASSWORD}@postgres:5432/airflow_db
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
       # Dev còn `:-` (nợ). Prod bắt buộc: thiếu thì Airflow lưu connection/
       # variable KHÔNG mã hóa trong airflow_db. Sinh MỚI cho server (D-2026-10-29c).
       AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:?Thiếu AIRFLOW_FERNET_KEY (sinh mới cho server)}
       PYTHONPATH: /opt/airflow
-      POSTGRES_USER: ${POSTGRES_USER:?Thiếu POSTGRES_USER trong .env}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Thiếu POSTGRES_PASSWORD trong .env}
+      # Role ứng dụng (agent/db_roles.py MATRIX), KHÔNG phải superuser.
+      POSTGRES_USER: crypto_app
+      POSTGRES_PASSWORD: ${APP_DB_PASSWORD:?Thiếu APP_DB_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:?Thiếu POSTGRES_DB trong .env}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
@@ -124,17 +166,16 @@ services:
       - ./logs/airflow:/opt/airflow/logs
       - ./crypto_session_dag_catchup.session:/opt/airflow/crypto_session_dag_catchup.session
       - huggingface_cache:/home/airflow/.cache/huggingface
-      # Chỉ ở prod: migration chạy TRONG container (alembic 1.13.0 của image
-      # đọc được bộ migration: upgrade head từ DB trống OK 2026-11-20) → không
-      # cần venv Python trên host EC2.
-      - ./migrations:/opt/airflow/migrations:ro
-      - ./alembic.ini:/opt/airflow/alembic.ini:ro
+      # migrations/alembic.ini KHÔNG mount ở đây: crypto_app không có quyền DDL,
+      # migration chạy ở service migrate.
       - ./secrets/ledger:/run/secrets/ledger:ro
     depends_on:
       postgres:
         condition: service_healthy
       chroma:
         condition: service_started
+      migrate:
+        condition: service_completed_successfully
     logging: *logging
 
   chroma:
@@ -163,14 +204,17 @@ services:
       # Dev có biến riêng; prod dùng CHUNG biến với Airflow → bot không thể
       # đọc sổ của version khác version đang ghi.
       BOT_STRATEGY_VERSION: ${STRATEGY_VERSION:?Thiếu STRATEGY_VERSION}
-      POSTGRES_USER: ${POSTGRES_USER:?Thiếu POSTGRES_USER trong .env}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Thiếu POSTGRES_PASSWORD trong .env}
+      # Đọc 3 bảng sổ, ghi 3 bảng bot (agent/db_roles.py MATRIX).
+      POSTGRES_USER: bot_rw
+      POSTGRES_PASSWORD: ${BOT_DB_PASSWORD:?Thiếu BOT_DB_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:?Thiếu POSTGRES_DB trong .env}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     logging: *logging
 
 volumes:

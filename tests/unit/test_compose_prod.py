@@ -12,6 +12,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from agent.db_roles import AIRFLOW_DB, PASSWORD_ENV, PROD_ROLES
+
 ROOT = Path(__file__).parents[2]
 PROD_RAW = (ROOT / "docker-compose.prod.yml").read_text()
 PROD = yaml.safe_load(PROD_RAW)
@@ -25,8 +27,8 @@ def _targets(service: dict) -> set[str]:
     return {v.split(":")[1] for v in service["volumes"]}
 
 
-def test_chi_4_service_khong_mlflow_ollama():
-    assert set(SVC) == {"postgres", "airflow", "chroma", "bot"}
+def test_service_prod_khong_mlflow_ollama():
+    assert set(SVC) == {"postgres", "migrate", "airflow", "chroma", "bot"}
 
 
 def test_moi_bien_env_deu_bat_buoc():
@@ -96,11 +98,8 @@ def test_mount_airflow_dev_deu_co_o_prod():
     dev = _targets(DEV["services"]["airflow"])
     prod = _targets(SVC["airflow"])
     assert dev <= prod, dev - prod
-    assert prod - dev == {
-        "/opt/airflow/migrations",
-        "/opt/airflow/alembic.ini",
-        "/run/secrets/ledger",
-    }
+    # migrations/alembic.ini chỉ mount vào migrate (crypto_app không có DDL)
+    assert prod - dev == {"/run/secrets/ledger"}
 
 
 def test_khoa_ledger_nam_trong_thu_muc_mount_chi_doc():
@@ -110,3 +109,43 @@ def test_khoa_ledger_nam_trong_thu_muc_mount_chi_doc():
     assert "./secrets/ledger:/run/secrets/ledger:ro" in SVC["airflow"]["volumes"]
     gitignore = (ROOT / ".gitignore").read_text().splitlines()
     assert "/secrets/" in gitignore  # luật 4
+
+
+# --------------------------------------------------------------------------
+# Role DB tách (bộ deploy phần 2, agent/db_roles.py)
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", sorted(SVC))
+def test_mat_khau_superuser_chi_o_postgres_va_migrate(name):
+    # Gồm cả SQL_ALCHEMY_CONN: mật khẩu superuser trong env airflow = DAG nào
+    # cũng đọc được os.environ rồi tắt trigger sổ.
+    text = yaml.safe_dump(SVC[name])
+    has = "${POSTGRES_PASSWORD" in text or "${POSTGRES_USER" in text
+    assert has == (name in {"postgres", "migrate"})
+
+
+def test_airflow_bot_dung_role_cua_db_roles():
+    af, bot = SVC["airflow"]["environment"], SVC["bot"]["environment"]
+    assert af["POSTGRES_USER"] == PROD_ROLES.app
+    assert af["POSTGRES_PASSWORD"].startswith("${APP_DB_PASSWORD:?")
+    assert bot["POSTGRES_USER"] == PROD_ROLES.bot
+    assert bot["POSTGRES_PASSWORD"].startswith("${BOT_DB_PASSWORD:?")
+    conn = af["AIRFLOW__DATABASE__SQL_ALCHEMY_CONN"]
+    assert conn.startswith(
+        f"postgresql+psycopg2://{PROD_ROLES.airflow}:${{AIRFLOW_DB_PASSWORD:?"
+    )
+    assert conn.endswith(f"@postgres:5432/{AIRFLOW_DB}")
+    dbs = SVC["postgres"]["environment"]["POSTGRES_MULTIPLE_DATABASES"]
+    assert dbs.split(",")[-1] == AIRFLOW_DB  # init-multi-db.sh tạo
+
+
+def test_migrate_chay_alembic_roi_cap_quyen_truoc_airflow_bot():
+    m = SVC["migrate"]
+    assert m["command"][-1] == "alembic upgrade head && python -m agent.db_roles apply"
+    assert m["restart"] == "no"
+    assert set(PASSWORD_ENV.values()) <= set(m["environment"])
+    assert all(v.endswith(":ro") for v in m["volumes"])
+    for name in ("airflow", "bot"):
+        dep = SVC[name]["depends_on"]["migrate"]
+        assert dep["condition"] == "service_completed_successfully", name
