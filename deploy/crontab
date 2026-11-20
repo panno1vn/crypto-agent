@@ -1,0 +1,21 @@
+# deploy/crontab — lịch vận hành trên host EC2 (bộ deploy phần 3, 2026-11-20).
+#
+# Cài (user chạy được docker, trong thư mục repo cố định — deploy tag mới bằng
+# `git checkout <tag>` tại CHỖ, không clone thư mục mới, để đường dẫn dưới đây đúng):
+#   mkdir -p ~/crypto-ops
+#   sed "s#__REPO__#$PWD#g; s#__OPS__#$HOME/crypto-ops#g" deploy/crontab | crontab -
+#   crontab -l | grep -c __ && echo "CÒN placeholder"   # phải in 0
+# Amazon Linux 2023 KHÔNG cài cron sẵn: sudo dnf install -y cronie && sudo systemctl enable --now crond
+#
+# Giờ = UTC (EC2 mặc định UTC). Mọi lệnh ghi vào __OPS__/cron.log.
+SHELL=/bin/bash
+PATH=/usr/local/bin:/usr/bin:/bin
+AWS_DEFAULT_REGION=ap-southeast-1
+OPS_DIR=__OPS__
+
+# Tài nguyên mỗi 5 phút (đợt 48 giờ: quyết t4g/r7g; sau đó: bằng chứng vận hành).
+*/5 * * * * __REPO__/deploy/record_resources.sh >>__OPS__/cron.log 2>&1
+# Sao lưu DB 01:10 (sau dag_ledger_daily 00:30); thử khôi phục trước khi đẩy S3.
+10 1 * * * __REPO__/deploy/backup_db.sh __REPO__/.env >>__OPS__/cron.log 2>&1
+# Dọn log task Airflow > 14 ngày, 03:20 (giờ vắng DAG nặng).
+20 3 * * * __REPO__/deploy/clean_logs.sh >>__OPS__/cron.log 2>&1

@@ -1,0 +1,20 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DocSecretStackProd",
+      "Effect": "Allow",
+      "Action": "ssm:GetParametersByPath",
+      "Resource": [
+        "arn:aws:ssm:ap-southeast-1:<ACCOUNT_ID>:parameter/crypto-agent/prod",
+        "arn:aws:ssm:ap-southeast-1:<ACCOUNT_ID>:parameter/crypto-agent/prod/*"
+      ]
+    },
+    {
+      "Sid": "ChiGhiBanSaoLuu",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::<BUCKET>/crypto-agent/*"
+    }
+  ]
+}
