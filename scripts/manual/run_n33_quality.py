@@ -28,6 +28,17 @@ nhắc giá với 40 câu v2 (prompt 7 quy tắc) trên cùng giá tham chiếu.
     PYTHONPATH=. python scripts/manual/run_n33_quality.py sheet --set n35v3
     PYTHONPATH=. python scripts/manual/run_n33_quality.py tally --set n35v3 logs/n35/diem_cham_v3.json
 
+Bedrock (2026-11-19, D-2026-10-30a: chọn model RẺ NHẤT VƯỢT CỔNG D7 trong 3 ứng
+viên): cùng 20 ca, ngữ cảnh HIỆN TẠI, đi đúng đường explain_message (lần 1 →
+guardrail → bị chặn thì lần 2 với retry_temperature). Đo: tỉ lệ chặn lần 1/lần 2,
+lỗi gọi (cắt ở maxTokens…), latency p50/p95, token. Chấm mù câu LẦN 1. Cần
+AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY/AWS_REGION trong .env + stack local
+(Postgres, Chroma) để dựng ngữ cảnh.
+
+    BEDROCK_EVAL_MODELS=<id1>,<id2>,<id3> PYTHONPATH=. python scripts/manual/run_n33_quality.py generate --set bedrock
+    PYTHONPATH=. python scripts/manual/run_n33_quality.py sheet --set bedrock
+    PYTHONPATH=. python scripts/manual/run_n33_quality.py tally --set bedrock logs/bedrock/diem_cham_bedrock.json
+
 `generate`: mỗi model chạy 20 ca (prompt v2 đã duyệt), lưu câu trả lời + tự
 kiểm máy (disclaimer, từ cấm, số từ, CON SỐ KHÔNG CÓ TRONG ĐẦU VÀO).
 `sheet`: trộn mọi câu trả lời (seed cố định), mã hóa M01..; bảng giải mã
@@ -41,10 +52,12 @@ import argparse
 import hashlib
 import html
 import json
+import math
 import os
 import random
 import re
 import sys
+import time
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -86,7 +99,21 @@ SETS = {
         "title": "Chấm mù N35 · ngữ cảnh hiện tại (v4: không giá, điểm số thành chữ) + prompt 8 quy tắc",
         "run_prefix": "quality_p8_",
     },
+    "bedrock": {
+        "key": Path("logs/bedrock/blind_key_bedrock.json"),
+        "sheet": Path("logs/bedrock/cham_mu_bedrock.html"),
+        "scores": "logs/bedrock/diem_cham_bedrock.json",
+        "seed": 3537,
+        "storage": "bedrock-cham",
+        "title": "Chấm mù Bedrock · Nova Micro vs Nova Lite, ngữ cảnh hiện tại",
+        "run_prefix": "quality_bedrock_",
+    },
 }
+BEDROCK_OUT = Path("logs/bedrock/quality_bedrock.json")
+# Nova Lite cross-region ap-southeast-1: 20 RPM (Service Quotas, 2026-11-19).
+# 20 ca × tối đa 2 lần gọi liền nhau dễ vượt → ThrottlingException bị đếm
+# nhầm thành "lỗi gọi" của model. 60/20 = 3 s/lượt, thêm biên 0,5 s.
+BEDROCK_MIN_INTERVAL_S = 3.5
 N35_V3 = Path("logs/n35/quality_v3.json")
 N35_AB = Path("logs/n35/context_ab.json")
 N35_MSG = Path("logs/n35/context_messages.json")
@@ -197,8 +224,9 @@ def _price_flags(answer: str, fx: dict, ref: float) -> dict:
     return {"price_mentions": price_mentions(answer, ref), "guardrail": g.violations}
 
 
-def _current_messages(fixtures: list[dict]) -> dict[str, str]:
-    """Ngữ cảnh theo build_advisory_user_message HIỆN TẠI, cùng tin (Chroma, id đã lưu)."""
+def _current_messages(fixtures: list[dict], refs: dict[str, float]) -> dict[str, str]:
+    """Ngữ cảnh theo build_advisory_user_message HIỆN TẠI, cùng tin (Chroma, id đã lưu).
+    refs: close tại as_of của từng ca (_ref_prices) — ngữ cảnh v5 che giá trong tin."""
     from agent.advisory_prompt import build_advisory_user_message
     from agent.risk_manager import RiskLevel, TradeSetup
     from agent.signal_aggregator import FinalSignal, SignalWeights
@@ -225,7 +253,10 @@ def _current_messages(fixtures: list[dict]) -> dict[str, str]:
         if missing:
             raise RuntimeError(f"{fx['id']}: Chroma thiếu tin {missing}")
         out[fx["id"]] = build_advisory_user_message(
-            signal, setup, [{"document": docs[i]} for i in fx["news_ids"]]
+            signal,
+            setup,
+            [{"document": docs[i]} for i in fx["news_ids"]],
+            ref_price=refs[fx["id"]],
         )
     return out
 
@@ -234,8 +265,8 @@ def cmd_generate_v3() -> None:
     from agent.advisory_prompt import CONTEXT_VERSION
 
     data = json.loads(FIXTURES.read_text())
-    msgs = _current_messages(data["fixtures"])
     refs = _ref_prices(data["fixtures"])
+    msgs = _current_messages(data["fixtures"], refs)
     base_url = os.environ["OLLAMA_BASE_URL"]
     out = {
         "system_prompt_sha256": hashlib.sha256(
@@ -300,9 +331,192 @@ def cmd_generate_v3() -> None:
     print(f"lưu {N35_V3}")
 
 
+class PacedClient:
+    """
+    Bọc client: giữ ≥ min_interval giây giữa 2 lần BẮT ĐẦU gọi (kể cả
+    health_check) — RPM đếm theo lúc gửi. Ngủ nằm ngoài client.chat nên
+    latency_s đo được không bị cộng thời gian chờ.
+    """
+
+    def __init__(self, client, min_interval: float) -> None:
+        if min_interval <= 0:
+            raise ValueError(f"min_interval phải > 0, nhận {min_interval}")
+        self._client, self._min, self._last = client, min_interval, None
+        self.cfg = client.cfg
+
+    def _wait(self) -> None:
+        if self._last is not None:
+            d = self._min - (time.monotonic() - self._last)
+            if d > 0:
+                time.sleep(d)
+        self._last = time.monotonic()
+
+    def health_check(self):
+        self._wait()
+        return self._client.health_check()
+
+    def chat(self, *args, **kwargs):
+        self._wait()
+        return self._client.chat(*args, **kwargs)
+
+
+def generate_bedrock_rows(
+    client, fixtures: list[dict], msgs: dict[str, str], refs: dict[str, float]
+) -> list[dict]:
+    """
+    Đúng đường explain_message: lần 1 (seed = cfg.seed → temperature gốc) →
+    guardrail; bị chặn thì lần 2 (seed khác → retry_temperature). Lỗi gọi (vd
+    cắt ở maxTokens) không sinh lại — như explain_message — và KHÔNG dừng cả
+    lượt: đó chính là số cần đo. "answer" = câu lần 1, đem chấm mù (cùng loại
+    với N33/N35: câu thô, chưa sinh lại).
+    """
+    from agent.guardrails import apply_guardrails
+    from agent.llm_config import LLMCallError
+
+    rows = []
+    for fx in fixtures:
+        msg, ref, s = msgs[fx["id"]], refs[fx["id"]], fx["final_signal"]
+        attempts: list[dict] = []
+        for attempt in (1, 2):
+            try:
+                r = client.chat(
+                    ADVISORY_SYSTEM_PROMPT, msg, seed=client.cfg.seed + attempt - 1
+                )
+            except LLMCallError as e:
+                attempts.append({"error": str(e)})
+                break
+            g = apply_guardrails(
+                r.text,
+                should_trade=s["should_trade"],
+                direction=s["direction"],
+                ref_price=ref,
+            )
+            attempts.append(
+                {
+                    "answer": r.text,
+                    "ok": g.ok,
+                    "violations": g.violations,
+                    "latency_s": r.latency_s,
+                    "prompt_tokens": r.prompt_tokens,
+                    "output_tokens": r.output_tokens,
+                }
+            )
+            if g.ok:
+                break
+        answer = attempts[0].get("answer")
+        row = {
+            "fixture_id": fx["id"],
+            "model": client.cfg.model,
+            "answer": answer,
+            "final_ok": bool(attempts[-1].get("ok")),
+            "attempts": attempts,
+        }
+        if answer is not None:
+            row["auto"] = {**auto_checks(answer, msg), **_price_flags(answer, fx, ref)}
+        rows.append(row)
+        last = attempts[-1]
+        print(
+            f"{client.cfg.model} {fx['id']:8s} lần {len(attempts)} "
+            + (f"LỖI {last['error'][:80]}" if "error" in last else f"ok={last['ok']}")
+        )
+    return rows
+
+
+def _pct(xs: list[float], q: float) -> float:
+    """Phân vị kiểu nearest-rank (đủ cho 20-40 mẫu, không nội suy)."""
+    xs = sorted(xs)
+    return xs[max(0, math.ceil(q * len(xs)) - 1)]
+
+
+def bedrock_summary(rows: list[dict]) -> dict:
+    """Số đo cho 1 model: chặn lần 1, qua sau lần 2, lỗi gọi, latency, token."""
+    calls = [a for r in rows for a in r["attempts"] if "error" not in a]
+    lat = [a["latency_s"] for a in calls]
+    first = [r["attempts"][0] for r in rows]
+    return {
+        "n_cases": len(rows),
+        "blocked_first": sum(1 for a in first if a.get("ok") is False),
+        "final_ok": sum(r["final_ok"] for r in rows),
+        "call_errors": [
+            a["error"] for r in rows for a in r["attempts"] if "error" in a
+        ],
+        "n_calls": len(calls),
+        "latency_p50": _pct(lat, 0.5) if lat else None,
+        "latency_p95": _pct(lat, 0.95) if lat else None,
+        "avg_prompt_tokens": sum(a["prompt_tokens"] for a in calls) / len(calls)
+        if calls
+        else None,
+        "avg_output_tokens": sum(a["output_tokens"] for a in calls) / len(calls)
+        if calls
+        else None,
+    }
+
+
+def cmd_generate_bedrock() -> None:
+    from agent.advisory_prompt import CONTEXT_VERSION
+    from agent.llm_config import BedrockClient
+
+    models = [
+        m.strip()
+        for m in os.environ.get("BEDROCK_EVAL_MODELS", "").split(",")
+        if m.strip()
+    ]
+    region = os.environ.get("AWS_REGION", "").strip()
+    if not models or not region:
+        sys.exit(
+            "Thiếu BEDROCK_EVAL_MODELS (ID inference profile, cách nhau dấu phẩy) "
+            "hoặc AWS_REGION"
+        )
+    data = json.loads(FIXTURES.read_text())
+    refs = _ref_prices(data["fixtures"])
+    msgs = _current_messages(data["fixtures"], refs)
+    cfg0 = LLMConfig(provider="bedrock", model=models[0], region=region)
+    out = {
+        "system_prompt_sha256": hashlib.sha256(
+            ADVISORY_SYSTEM_PROMPT.encode()
+        ).hexdigest(),
+        "context_version": CONTEXT_VERSION,
+        "region": region,
+        "temperature": cfg0.temperature,
+        "retry_temperature": cfg0.retry_temperature,
+        "max_tokens": cfg0.num_predict,
+        "ref_prices": refs,
+        "messages": msgs,
+        "results": [],
+        "summary": {},
+    }
+    BEDROCK_OUT.parent.mkdir(parents=True, exist_ok=True)
+    for model in models:
+        client = PacedClient(
+            BedrockClient(LLMConfig(provider="bedrock", model=model, region=region)),
+            BEDROCK_MIN_INTERVAL_S,
+        )
+        client.health_check()  # sai ID / chưa có quyền → dừng NGAY, chưa tốn 20 ca
+        rows = generate_bedrock_rows(client, data["fixtures"], msgs, refs)
+        out["results"].extend(rows)
+        out["summary"][model] = bedrock_summary(rows)
+        BEDROCK_OUT.write_text(json.dumps(out, ensure_ascii=False, indent=1))
+    for model, sm in out["summary"].items():
+        print(
+            f"{model}: chặn lần 1 {sm['blocked_first']}/{sm['n_cases']} | qua sau "
+            f"sinh lại {sm['final_ok']}/{sm['n_cases']} | lỗi gọi {len(sm['call_errors'])} "
+            f"| p50 {sm['latency_p50']}s p95 {sm['latency_p95']}s | token vào "
+            f"{sm['avg_prompt_tokens']} ra {sm['avg_output_tokens']} (TB/lượt)"
+        )
+    print(f"lưu {BEDROCK_OUT}")
+
+
 def _items(which: str) -> list[dict]:
     """Câu trả lời cần chấm: fixture_id, model, answer, user_message, auto."""
     fx = {f["id"]: f for f in json.loads(FIXTURES.read_text())["fixtures"]}
+    if which == "bedrock":
+        b = json.loads(BEDROCK_OUT.read_text())
+        # câu lỗi gọi (không có lần 1) không có gì để chấm — đã đếm trong summary
+        return [
+            {**r, "user_message": b["messages"][r["fixture_id"]]}
+            for r in b["results"]
+            if r["answer"] is not None
+        ]
     if which == "n33":
         return [
             {**r, "user_message": fx[r["fixture_id"]]["user_message"]}
@@ -524,6 +738,8 @@ if __name__ == "__main__":
         cmd_sheet(a.which)
     elif a.which == "n35v3":
         cmd_generate_v3()
+    elif a.which == "bedrock":
+        cmd_generate_bedrock()
     elif a.which == "n33":
         cmd_generate()
     else:

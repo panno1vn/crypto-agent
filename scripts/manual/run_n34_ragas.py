@@ -7,6 +7,7 @@ Ngày 34 — RAGAS (phần dời từ N26): Faithfulness + Answer Relevancy, jud
     .venv-eval/bin/python scripts/manual/run_n34_ragas.py run n34   # 20 message AgentOutput (3b)
     .venv-eval/bin/python scripts/manual/run_n34_ragas.py run n33   # 40 câu Pan đã chấm mù
     .venv-eval/bin/python scripts/manual/run_n34_ragas.py run n35v1|n35v2  # A/B ngữ cảnh (3b)
+    .venv-eval/bin/python scripts/manual/run_n34_ragas.py run bedrock  # 3 model Bedrock, câu lần 1
     MLFLOW_TRACKING_URI=... PYTHONPATH=. .venv/bin/python scripts/manual/run_n34_ragas.py log n34  # n34 + n33
     MLFLOW_TRACKING_URI=... PYTHONPATH=. .venv/bin/python scripts/manual/run_n34_ragas.py log n35  # A/B v1/v2
 
@@ -36,6 +37,7 @@ N33_KEY = Path("logs/n33/blind_key.json")
 N34_OUT = Path("logs/n34/agent_outputs.json")
 N35_AB = Path("logs/n35/context_ab.json")
 N35_MSG = Path("logs/n35/context_messages.json")
+BEDROCK_OUT = Path("logs/bedrock/quality_bedrock.json")
 RES_DIR = Path("logs/n34")
 OLLAMA_V1 = "http://localhost:11434/v1"
 JUDGE = "qwen2.5:7b"
@@ -82,6 +84,20 @@ def _samples(which: str) -> list[dict]:
                 "response": _body(r["answer"]),
             }
             for r in json.loads(N33_OUT.read_text())["results"]
+        ]
+    if (
+        which == "bedrock"
+    ):  # câu LẦN 1 (cùng câu đem chấm mù); câu lỗi gọi không có gì để chấm
+        b = json.loads(BEDROCK_OUT.read_text())
+        return [
+            {
+                "id": r["fixture_id"],
+                "model": r["model"],
+                "contexts": _contexts(b["messages"][r["fixture_id"]]),
+                "response": _body(r["answer"]),
+            }
+            for r in b["results"]
+            if r["answer"] is not None
         ]
     if which.startswith("n35"):  # n35v1 / n35v2: câu 3b của A/B ngữ cảnh, cùng phiên
         ver = which[3:]
@@ -301,4 +317,4 @@ if __name__ == "__main__":
     elif len(sys.argv) == 3 and sys.argv[1] == "run":
         cmd_run(sys.argv[2])
     else:
-        sys.exit("dùng: run n34|n33|n35v1|n35v2  hoặc  log n34|n35")
+        sys.exit("dùng: run n34|n33|n35v1|n35v2|bedrock  hoặc  log n34|n35")
