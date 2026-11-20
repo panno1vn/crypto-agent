@@ -38,7 +38,7 @@ def sig(**kw):
         take_profit=Decimal("69703.68000000"),
         rr_ratio=Decimal("2.000"),
         risk_level="medium",
-        inputs={"candle_open": {"1h": "2026-10-27T13:00:00"}},
+        inputs={"candle_open": {"1h": "2026-10-27T13:00:00"}, "close": 67234.56},
     )
     base.update(kw)
     return SimpleNamespace(**base)
@@ -226,3 +226,38 @@ def test_ketqua_chi_tin_hieu_khong_lenh():
     [st] = compute_stats([out("no_trade", None, 0.3, None)])
     assert st.n_trades == 0 and st.avg_return_pct is None
     assert "Chưa có lệnh nào được chấm" in format_results([st], "v1.0-dev")
+
+
+# Cách A (2026-11-19): bot hiển thị giá lúc tín hiệu từ sổ cho MỌI tín hiệu
+def test_gia_luc_tin_hieu_hien_ca_khi_khong_vao_lenh():
+    s = sig(
+        should_trade=False,
+        direction="neutral",
+        entry_price=None,
+        stop_loss=None,
+        take_profit=None,
+        rr_ratio=None,
+        risk_level=None,
+    )
+    out = format_signal(s, adv(), NOW)
+    assert "Giá lúc đó (close nến 1 giờ trên): 67,234.56 USDT" in out
+    assert "BẢNG GIÁ" not in out  # không lệnh thì không có bảng giá
+
+
+def test_gia_luc_tin_hieu_coin_gia_nho():
+    s = sig(
+        coin="XRPUSDT",
+        inputs={"candle_open": {"1h": "2026-10-27T13:00:00"}, "close": 0.523456},
+    )
+    assert "Giá lúc đó (close nến 1 giờ trên): 0.523456 USDT" in format_signal(
+        s, adv(), NOW
+    )
+
+
+@pytest.mark.parametrize(
+    "bad", [{}, {"close": None}, {"close": "67234"}, {"close": True}]
+)
+def test_thieu_hoac_sai_close_thi_raise(bad):
+    inputs = {"candle_open": {"1h": "2026-10-27T13:00:00"}, **bad}
+    with pytest.raises(ValueError, match="close"):
+        format_signal(sig(inputs=inputs), adv(), NOW)

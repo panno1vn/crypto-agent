@@ -26,7 +26,7 @@ from bot import texts
 from bot.app import build_application, make_sender
 from bot.config import load_settings
 from bot.push import CURSOR_NAME, PUSH_HEADER, push_loop, push_once
-from conftest import TEST_DB_DSN
+from conftest import integration_db_dsn
 from data_pipeline.models import (
     BOT_HEARTBEAT_PUSH,
     Advisory,
@@ -58,7 +58,7 @@ SETTINGS = load_settings(
 
 @pytest_asyncio.fixture
 async def sf():
-    engine = create_async_engine(TEST_DB_DSN)
+    engine = create_async_engine(integration_db_dsn())
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     yield async_sessionmaker(engine, expire_on_commit=False)
@@ -87,7 +87,11 @@ def _signal(**over) -> dict:
         "take_profit": 69703.68,
         "rr_ratio": 2.0,
         "risk_level": "medium",
-        "inputs": {"candle_open": {"1h": (AS_OF - timedelta(hours=1)).isoformat()}},
+        # close (agent/ledger.log_signals ghi): bot hiển thị giá lúc tín hiệu (2026-11-19)
+        "inputs": {
+            "candle_open": {"1h": (AS_OF - timedelta(hours=1)).isoformat()},
+            "close": 67234.56,
+        },
         "created_ts": time.time(),
     }
     row.update(over)

@@ -84,6 +84,21 @@ def candle_close_1h(inputs: dict[str, Any]) -> datetime:
     return datetime.fromisoformat(open_iso) + timedelta(hours=1)
 
 
+def signal_close(inputs: dict[str, Any]) -> float:
+    """
+    Giá close nến 1h mà tín hiệu đã dùng: signal_log.inputs.close, do
+    agent/ledger.log_signals ghi (record.close) — có ở MỌI dòng sổ, kể cả tín
+    hiệu không vào lệnh (entry_price NULL). Evaluator đọc cùng khóa này.
+    """
+    try:
+        value = inputs["close"]
+    except (KeyError, TypeError) as e:
+        raise ValueError("signal_log.inputs thiếu close") from e
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"signal_log.inputs.close không phải số: {value!r}")
+    return float(value)
+
+
 def price_table(signal: Any) -> list[str]:
     entry = float(signal.entry_price)
     sl, tp = float(signal.stop_loss), float(signal.take_profit)
@@ -105,6 +120,9 @@ def format_signal(
     lines += [
         f"{base(signal.coin)} — tín hiệu mốc {_utc_vn(signal.as_of)}",
         f"Dữ liệu tới nến 1 giờ đóng lúc {_utc_vn(candle_close_1h(signal.inputs))}",
+        # Cách A (2026-11-19): giá lúc tín hiệu do CODE hiển thị (từ sổ), cho mọi
+        # tín hiệu; LLM không viết giá (ngữ cảnh v5 che cả giá trong tin).
+        f"Giá lúc đó (close nến 1 giờ trên): {format_price(signal_close(signal.inputs))} USDT",
         f"Chiến lược: {signal.strategy_version} · sổ #{signal.id}",
     ]
     age = now - signal.as_of
