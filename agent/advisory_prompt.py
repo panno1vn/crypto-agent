@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
-from agent.guardrails import DISCLAIMER
+from agent.guardrails import DISCLAIMER, mask_prices
 from agent.risk_manager import TradeSetup
 from agent.signal_aggregator import FinalSignal
 
@@ -37,7 +37,12 @@ MAX_NEWS = 5
 # thành nhãn chữ. Advisory thật #6 BTC viết "Độ tin cậy 55.6%" (= sentiment_score).
 # Thí nghiệm 20 ca (scripts/manual/run_n35_context_labels_ab.py): câu có số
 # (trừ R/R) 3b 14→3/20, 7b 20→5/20; vi phạm guardrail ngang nhau.
-CONTEXT_VERSION = 4
+# v5 (2026-11-19, Pan chốt cách A): CHE GIÁ TRONG TIN (mask_prices, cùng tiêu
+# chí guardrail). Đo Bedrock 20 ca (logs/bedrock/quality_bedrock.json, ngữ cảnh
+# v4): Nova Lite bị chặn lần 1 5/20, 4 ca vì chép giá từ tin; tin tới 24 giờ
+# tuổi, không kèm giờ đăng → LLM viết giá cũ như giá hiện tại. Giá lúc tín hiệu
+# do bot hiển thị từ code.
+CONTEXT_VERSION = 5
 _SIDE_VI = {"long": "MUA (long)", "short": "BÁN (short)"}
 
 ADVISORY_SYSTEM_PROMPT = (
@@ -105,11 +110,17 @@ def build_advisory_user_message(
     signal: FinalSignal,
     setup: Optional[TradeSetup],
     news: list[dict[str, Any]],
+    *,
+    ref_price: float,
 ) -> str:
     """
     Ghép ngữ cảnh. `news` là kết quả rag.retriever.search_telegram_news (dùng
     key "document"). setup phải None khi signal.should_trade=False.
+    ref_price: close nến 1h đã đóng tại as_of — số dạng giá trong tin bị che
+    (v5). Bắt buộc, kể cả khi không có tin: thiếu giá là lỗi dữ liệu.
     """
+    if ref_price is None or not ref_price > 0:
+        raise ValueError(f"ref_price phải > 0, nhận {ref_price!r}")
     if setup is not None and not signal.should_trade:
         raise ValueError("Có TradeSetup nhưng should_trade=False — dữ liệu mâu thuẫn")
     if signal.should_trade and setup is None:
@@ -139,7 +150,7 @@ def build_advisory_user_message(
     if news:
         lines.append("Tin liên quan:")
         for i, item in enumerate(news[:MAX_NEWS], start=1):
-            doc = " ".join((item.get("document") or "").split())
+            doc = mask_prices(" ".join((item.get("document") or "").split()), ref_price)
             if len(doc) > NEWS_CHAR_CAP:
                 doc = doc[:NEWS_CHAR_CAP].rstrip() + " …"
             lines.append(f"[{i}] {doc}")

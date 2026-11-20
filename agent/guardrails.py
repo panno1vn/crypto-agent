@@ -169,9 +169,10 @@ def _readings(tok: str) -> set[float]:
     return out
 
 
-def price_mentions(text: str, ref_price: float) -> list[str]:
-    """Các số trong văn bản trông như giá (±PRICE_BAND quanh ref_price)."""
-    if not ref_price > 0:
+def _price_matches(text: str, ref_price: float) -> list[re.Match]:
+    """Các số trông như giá (±PRICE_BAND quanh ref_price): cùng tiêu chí cho chặn và che."""
+    # Kiểm None riêng: `None > 0` là TypeError, không phải lỗi dễ hiểu.
+    if ref_price is None or not ref_price > 0:
         raise ValueError(f"ref_price phải > 0, nhận {ref_price!r}")
     found = []
     for m in _NUM_TOKEN.finditer(text):
@@ -179,8 +180,30 @@ def price_mentions(text: str, ref_price: float) -> list[str]:
         if text[m.end() : m.end() + 2].lstrip().startswith("%") or _YEAR.fullmatch(tok):
             continue
         if any(abs(x / ref_price - 1) <= PRICE_BAND for x in _readings(tok)):
-            found.append(tok)
+            found.append(m)
     return found
+
+
+def price_mentions(text: str, ref_price: float) -> list[str]:
+    """Các số trong văn bản trông như giá (±PRICE_BAND quanh ref_price)."""
+    return [m.group() for m in _price_matches(text, ref_price)]
+
+
+# Ngữ cảnh v5 (2026-11-19): Nova Lite chép giá TỪ TIN RAG ("SOL đã tăng vượt
+# $120") dù quy tắc 8 cấm cả "giá trong tin" → 4/5 lần chặn đầu là nhắc giá.
+# Che trong tin bằng ĐÚNG tiêu chí của price_mentions ⇒ văn bản đã che không
+# còn số nào guardrail coi là giá (bất biến có test).
+PRICE_PLACEHOLDER = "[giá]"
+
+
+def mask_prices(text: str, ref_price: float) -> str:
+    """Thay mọi số dạng giá (theo price_mentions) bằng PRICE_PLACEHOLDER."""
+    parts, last = [], 0
+    for m in _price_matches(text, ref_price):
+        parts += [text[last : m.start()], PRICE_PLACEHOLDER]
+        last = m.end()
+    parts.append(text[last:])
+    return "".join(parts)
 
 
 def apply_guardrails(
@@ -202,4 +225,8 @@ def apply_guardrails(
         violations += signal_consistency_violations(body, should_trade, direction)
     if ref_price is not None and price_mentions(body, ref_price):
         violations.append("nhắc giá")
+    # Ngữ cảnh v5: LLM chép nguyên ô che sang câu trả lời → người dùng thấy
+    # "[giá]" như lỗi hệ thống. Đo Bedrock 40 câu: 0 lần, đây là lưới an toàn.
+    if PRICE_PLACEHOLDER in body:
+        violations.append("chép ô che giá")
     return GuardrailResult(text=body, violations=violations)

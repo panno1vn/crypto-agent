@@ -59,15 +59,16 @@ def explain_signal(
     setup: Optional[TradeSetup],
     news: list[dict[str, Any]],
     *,
-    ref_price: Optional[float],
+    ref_price: float,
     max_attempts: int = 2,
 ) -> ExplanationResult:
     """
     Ghép ngữ cảnh từ tín hiệu + tin rồi sinh giải thích (đường chạy thật).
-    ref_price: giá hiện tại (close nến vừa đóng) để guardrail chặn văn bản nhắc
-    giá. Bắt buộc truyền; None chỉ dành cho chạy lại thí nghiệm cũ thiếu giá.
+    ref_price: giá hiện tại (close nến vừa đóng): che số dạng giá trong tin
+    (ngữ cảnh v5) VÀ để guardrail chặn văn bản nhắc giá. Bắt buộc, > 0.
+    (Chạy lại thí nghiệm cũ thiếu giá thì dùng explain_message.)
     """
-    user = build_advisory_user_message(signal, setup, news)
+    user = build_advisory_user_message(signal, setup, news, ref_price=ref_price)
     return explain_message(
         client,
         signal.coin,

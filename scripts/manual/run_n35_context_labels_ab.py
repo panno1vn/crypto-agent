@@ -73,8 +73,8 @@ def numbers(text):
 
 def main() -> None:
     data = json.loads(FIXTURES.read_text())
-    msgs = _current_messages(data["fixtures"])
     refs = _ref_prices(data["fixtures"])
+    msgs = _current_messages(data["fixtures"], refs)
     base = os.environ["OLLAMA_BASE_URL"]
     res = {}
     for model in ("qwen2.5:3b", "qwen2.5:7b"):

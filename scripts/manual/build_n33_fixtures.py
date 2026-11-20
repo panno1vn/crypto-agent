@@ -161,7 +161,7 @@ async def main() -> None:
                     except RiskInputError as e:
                         logger.warning(f"[N33_FIX] {coin} {t} bỏ: {e}")
                         continue
-                user = build_advisory_user_message(final, setup, news)
+                user = build_advisory_user_message(final, setup, news, ref_price=close)
                 found[sc] = {
                     "id": f"{short}-{sc}",
                     "coin": coin,

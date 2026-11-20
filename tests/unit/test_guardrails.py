@@ -223,3 +223,48 @@ def test_khong_truyen_ref_price_thi_khong_kiem_gia():
 def test_ref_price_khong_hop_le_thi_raise():
     with pytest.raises(ValueError):
         price_mentions("736.946", 0)
+
+
+# Ngữ cảnh v5 (2026-11-19): che giá trong tin bằng cùng tiêu chí với price_mentions
+from agent.guardrails import PRICE_PLACEHOLDER, mask_prices  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    "text,ref,expected",
+    [
+        # câu thật trong tin RAG mà Nova Lite đã chép lại
+        (
+            "BTC đang giao dịch quanh mức $83,300",
+            83663.66,
+            f"BTC đang giao dịch quanh mức ${PRICE_PLACEHOLDER}",
+        ),
+        ("BNB trên mức 770 USD", 786.88, f"BNB trên mức {PRICE_PLACEHOLDER} USD"),
+        ("BTC quanh 80.416 USD", 80416.01, f"BTC quanh {PRICE_PLACEHOLDER} USD"),
+        # không phải giá → giữ nguyên
+        ("Độ tin cậy 85% , kỹ thuật 96 %.", 100.74, "Độ tin cậy 85% , kỹ thuật 96 %."),
+        ("Tin ngày 22/9/2026 về ETH.", 2334.05, "Tin ngày 22/9/2026 về ETH."),
+        ("Không có số nào.", 743.43, "Không có số nào."),
+    ],
+)
+def test_mask_prices(text, ref, expected):
+    assert mask_prices(text, ref) == expected
+
+
+def test_mask_xong_khong_con_so_dang_gia():
+    # Bất biến: che bằng đúng tiêu chí của guardrail ⇒ guardrail không còn bắt gì
+    masked = mask_prices(BNB_THAT, 743.43)
+    assert masked.count(PRICE_PLACEHOLDER) == 3
+    assert price_mentions(masked, 743.43) == []
+
+
+@pytest.mark.parametrize("bad", [None, 0, float("nan")])
+def test_mask_ref_price_khong_hop_le_thi_raise(bad):
+    with pytest.raises(ValueError):
+        mask_prices("736.946", bad)
+
+
+def test_chep_o_che_gia_bi_chan():
+    # Ngữ cảnh v5 che giá trong tin bằng "[giá]"; LLM chép nguyên ô che thì chặn
+    text = f"SOL đã tăng vượt {PRICE_PLACEHOLDER}. Đây không phải lời khuyên đầu tư."
+    res = apply_guardrails(text)
+    assert res.violations == ["chép ô che giá"] and not res.ok
