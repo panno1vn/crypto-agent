@@ -603,7 +603,7 @@ def cmd_sheet(which: str) -> None:
         _PAGE.replace("__CARDS__", "\n".join(cards))
         .replace("__N__", str(len(cards)))
         .replace("__TITLE__", cfg["title"])
-        .replace("__STORAGE__", cfg["storage"])
+        .replace("__STORAGE__", _storage_key(which))
         .replace("__SCORES__", cfg["scores"])
         .replace("__DOWNLOAD__", Path(cfg["scores"]).name)
     )
@@ -614,16 +614,53 @@ def cmd_sheet(which: str) -> None:
     )
 
 
+def _storage_key(which: str) -> str:
+    """Khóa localStorage của trang chấm.
+
+    Bộ bedrock chấm "ngữ cảnh HIỆN TẠI": mỗi lần đổi CONTEXT_VERSION là một bộ
+    câu mới, cùng mã M01.. nhưng ánh xạ khác. Khóa chung → điểm của bản cũ hiện
+    sẵn trên bản mới (2026-11-20: bản v4 và v5 cùng "bedrock-cham"). Gắn version
+    của FILE đem chấm, không phải của code hiện tại.
+    """
+    base = SETS[which]["storage"]
+    if which != "bedrock":
+        return base  # các bộ cố định: ngữ cảnh không đổi
+    ver = json.loads(BEDROCK_OUT.read_text()).get("context_version")
+    if ver is None:
+        raise ValueError(f"{BEDROCK_OUT} thiếu context_version")
+    return f"{base}-ctx{ver}"
+
+
+def _check_scores(scores: dict, key: dict) -> None:
+    """Điểm phải phủ ĐÚNG mọi mã trong bảng giải mã, mỗi mã đủ tiêu chí, 0/1/2.
+
+    Thiếu nguyên một thẻ thì vòng tính không thấy → mẫu số của model nhỏ đi,
+    ngưỡng 18/20 tính trên số thẻ còn lại mà không ai biết (2026-11-20).
+    """
+    missing = sorted(set(key) - set(scores))
+    unknown = sorted(set(scores) - set(key))
+    if missing or unknown:
+        raise ValueError(f"Điểm không khớp bảng giải mã: thiếu {missing}, lạ {unknown}")
+    want = {str(c) for c in CRITERIA}
+    for code, crit in scores.items():
+        if set(crit) != want:
+            raise ValueError(f"{code} chưa chấm đủ {len(CRITERIA)} tiêu chí: {crit}")
+        bad = {
+            k: v for k, v in crit.items() if type(v) is not int or v not in (0, 1, 2)
+        }
+        if bad:
+            raise ValueError(f"{code} có điểm ngoài 0/1/2: {bad}")
+
+
 def cmd_tally(which: str, scores_path: str) -> None:
     import mlflow
 
     cfg = SETS[which]
     scores = json.loads(Path(scores_path).read_text())
     key = json.loads(cfg["key"].read_text())
+    _check_scores(scores, key)
     per_model: dict[str, list[dict]] = {}
     for code, crit in scores.items():
-        if len(crit) != len(CRITERIA):
-            raise ValueError(f"{code} chưa chấm đủ {len(CRITERIA)} tiêu chí: {crit}")
         per_model.setdefault(key[code]["model"], []).append(
             {
                 "code": code,
@@ -724,12 +761,19 @@ prog();
 </script></body></html>"""
 
 
-if __name__ == "__main__":
+def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("cmd", choices=["generate", "sheet", "tally"])
     p.add_argument("scores", nargs="?")
     p.add_argument("--set", choices=list(SETS), default="n33", dest="which")
-    a = p.parse_args()
+    return p
+
+
+if __name__ == "__main__":
+    # intermixed: docstring viết `tally --set X file`; parse_args() thường gán
+    # cmd + scores=None ngay khi gặp --set rồi báo "unrecognized arguments: file"
+    # (2026-11-20). Nhận cả hai thứ tự.
+    a = _parser().parse_intermixed_args()
     if a.cmd == "tally":
         if not a.scores:
             sys.exit("tally cần đường dẫn file điểm")
