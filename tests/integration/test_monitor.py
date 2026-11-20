@@ -114,6 +114,24 @@ async def test_advisories_thieu_giai_thich_dung_mui_gio(factory):
 
 
 @pytest.mark.asyncio
+async def test_advisories_thieu_giai_thich_cu_hon_24h_khong_do_mai(factory):
+    # 2026-11-20: 15 tín hiệu 30/10 thiếu advisory giữ check đỏ thường trực
+    # 3 tuần. Lỗ phải đỏ trong cửa sổ 24 h, ra khỏi cửa sổ thì hết đỏ.
+    async with factory() as s:
+        created = NOW - timedelta(hours=3)
+        row = _signal("BTCUSDT", datetime(2026, 10, 26, 10), created)
+        await s.execute(insert(SignalLog).values(**row))
+        await s.commit()
+        r = await m.check_advisories(s, NOW)
+        assert not r.ok and "thiếu giải thích 1" in r.detail
+        just_in = created + m.ADVISORY_WINDOW - timedelta(minutes=1)
+        assert not (await m.check_advisories(s, just_in)).ok
+        after = created + m.ADVISORY_WINDOW + timedelta(minutes=1)
+        r = await m.check_advisories(s, after)
+        assert r.ok and "thiếu giải thích 0" in r.detail
+
+
+@pytest.mark.asyncio
 async def test_advisories_ti_le_loi(factory):
     async with factory() as s:
         ids = []

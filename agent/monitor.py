@@ -35,6 +35,10 @@ SENTIMENT_BACKLOG_AGE = timedelta(minutes=30)
 CHROMA_MAX_GAP = 200
 ADVISORY_FAIL_RATE = 0.20
 ADVISORY_GRACE = timedelta(minutes=30)
+# Cửa sổ của cả 2 phần check advisories. "Thiếu giải thích" trước đây không có
+# cận dưới: 15 tín hiệu 30/10 16:00–18:00 UTC (lượt cuối trước khi tạm dừng dự
+# án) giữ check đỏ thường trực tới 20/11. Lỗ mới vẫn đỏ ~24 h (~94 lượt monitor).
+ADVISORY_WINDOW = timedelta(hours=24)
 # dag_advisory chạy HH:35, retry tối đa 3 × 5 phút → xong trước HH:55
 ADVISORY_DEADLINE_MINUTE = 55
 OHLCV_GRACE_MINUTE = 15  # sync HH:00 + vài phút
@@ -161,6 +165,7 @@ async def check_advisories(session, now: datetime) -> CheckResult:
             .where(
                 Advisory.id.is_(None),
                 SignalLog.created_ts < _epoch(now - ADVISORY_GRACE),
+                SignalLog.created_ts >= _epoch(now - ADVISORY_WINDOW),
             )
         )
     ).scalar_one()
@@ -168,7 +173,7 @@ async def check_advisories(session, now: datetime) -> CheckResult:
         (
             await session.execute(
                 select(Advisory.explanation_status).where(
-                    Advisory.created_ts >= _epoch(now - timedelta(hours=24))
+                    Advisory.created_ts >= _epoch(now - ADVISORY_WINDOW)
                 )
             )
         )
@@ -181,7 +186,7 @@ async def check_advisories(session, now: datetime) -> CheckResult:
     return CheckResult(
         "advisories",
         ok,
-        f"thiếu giải thích {missing}; 24 h: {bad}/{len(rows)} không ok ({rate:.0%})",
+        f"24 h: thiếu giải thích {missing}; {bad}/{len(rows)} không ok ({rate:.0%})",
     )
 
 
