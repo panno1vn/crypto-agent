@@ -35,7 +35,7 @@ này, KHÔNG dựng full Chroma + embedder thật (~20s lazy-load, chi phí
 không tương xứng vì nhánh này không quyết định status).
 
 Chạy: pytest tests/integration/test_news_confirmation_e2e.py -v
-Yêu cầu: TEST_DATABASE_URL trỏ đúng crypto_agent_test đang chạy
+Yêu cầu: POSTGRES_* trong .env (DSN test = conftest.integration_db_dsn → crypto_agent_test)
 (docker compose up -d postgres).
 """
 

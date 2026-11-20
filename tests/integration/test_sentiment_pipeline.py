@@ -20,7 +20,6 @@ chạy trong GitHub Actions CI theo docs/WEEK2.md mục "code coverage >60%"
 và mục tiêu "cold start <5 phút").
 """
 
-import os
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -30,23 +29,21 @@ from dotenv import load_dotenv
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
+from conftest import integration_db_dsn
 from data_pipeline.models import Base, TelegramChannel, TelegramMessage
 from nlp.engagement_weighting import aggregate_coin_sentiment
 from nlp.schemas import SentimentResult
 from nlp.sentiment_pipeline import process_unprocessed_messages
 
-# pytest KHÔNG tự đọc .env như script chạy tay (python -m ...) — phải
-# gọi tường minh, nếu không os.environ['POSTGRES_USER'] sẽ KeyError.
+# pytest KHÔNG tự đọc .env như script chạy tay (python -m ...) — phải gọi
+# tường minh (conftest.py cũng gọi; giữ ở đây cho file chạy độc lập).
 load_dotenv()
 
 
 def _test_db_dsn() -> str:
-    return (
-        f"postgresql+asyncpg://{os.environ['POSTGRES_USER']}:{os.environ['POSTGRES_PASSWORD']}"
-        f"@{os.environ.get('POSTGRES_HOST', 'localhost')}"
-        f":{os.environ.get('POSTGRES_PORT', '5432')}"
-        f"/crypto_agent_test"
-    )
+    # Một nguồn DSN test (conftest.integration_db_dsn, 2026-11-20): trước đây ghép
+    # tay ở đây với mặc định im lặng localhost/5432.
+    return integration_db_dsn()
 
 
 def _utc_naive(hours_ago: float = 0) -> datetime:

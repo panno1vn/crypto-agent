@@ -7,7 +7,6 @@ id với kênh A (ước tính ~2.300 tin mất). Test chạy DatabaseWriter th�
 DB crypto_agent_test (schema dựng từ ORM, như test_sentiment_pipeline.py).
 """
 
-import os
 from datetime import datetime
 
 import asyncpg
@@ -16,6 +15,7 @@ import pytest_asyncio
 from dotenv import load_dotenv
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from conftest import integration_db_dsn
 from data_pipeline.models import Base
 from data_pipeline.telegram.historical_scraper import DatabaseWriter, TelegramMessage
 
@@ -23,12 +23,9 @@ load_dotenv()
 
 
 def _dsn() -> str:
-    return (
-        f"postgresql://{os.environ['POSTGRES_USER']}:{os.environ['POSTGRES_PASSWORD']}"
-        f"@{os.environ.get('POSTGRES_HOST', 'localhost')}"
-        f":{os.environ.get('POSTGRES_PORT', '5432')}"
-        f"/crypto_agent_test"
-    )
+    # Một nguồn DSN test (conftest.integration_db_dsn, 2026-11-20); DSN thường
+    # (không +asyncpg) vì DatabaseWriter/run_ingestion tự chọn driver.
+    return integration_db_dsn(driver=None)
 
 
 @pytest_asyncio.fixture
