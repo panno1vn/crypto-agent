@@ -47,6 +47,15 @@ def _engine() -> AsyncEngine:
 TIMEFRAMES = ["15m", "1h", "4h", "1d"]
 COINS = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT"]
 
+# Số ngày backfill mặc định (2026-11-21, diễn tập khởi động sạch D-2026-11-20d).
+# analyze_confluence lấy 200 nến MỖI khung (technical_analysis/confluence.py,
+# fetch_ohlcv_from_db(..., limit=200)) → khung 1d cần >= 200 ngày. Backfill 90
+# ngày (mặc định cũ) chỉ có 89 nến 1d: hướng/độ mạnh/SL/TP KHÔNG đổi nhưng danh
+# sách S/R mất các đáy cũ → nearest_support/nearest_resistance/tp_obstructed_by
+# trong sổ khác 26-28/60 ca so với DB đủ lịch sử (đo 2026-11-21). 250 ngày: khớp
+# 60/60. tests/unit/test_ohlcv_pipeline.py giữ hằng số này >= limit của confluence.
+BACKFILL_DAYS_DEFAULT = 250
+
 # Số dòng INSERT trong 1 transaction — tránh transaction quá lớn (FIX 5)
 INSERT_CHUNK_SIZE = 2000
 
@@ -301,7 +310,8 @@ def days_back_since(
     """
     if last_open_time is None:
         raise ValueError(
-            "chưa có nến nào cho cặp này — chạy backfill_all(days_back=90) trước"
+            "chưa có nến nào cho cặp này — chạy backfill_all() trước "
+            f"(mặc định {BACKFILL_DAYS_DEFAULT} ngày)"
         )
     if last_open_time > now:
         raise ValueError(
@@ -386,7 +396,7 @@ async def _sync_pairs(
         raise RuntimeError(f"[{label}] {len(failed)} cặp lỗi: {', '.join(failed)}")
 
 
-async def backfill_all(days_back: int = 90) -> None:
+async def backfill_all(days_back: int = BACKFILL_DAYS_DEFAULT) -> None:
     """Backfill đầy đủ: mọi cặp quét lùi cùng `days_back` ngày."""
     logger.info(
         f"[BACKFILL] Bắt đầu backfill {len(COINS)} coins × "

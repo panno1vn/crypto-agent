@@ -295,3 +295,44 @@ async def test_fetch_ohlcv_khong_tra_nen_chua_dong():
     with patch.object(ohlcv_pipeline.time, "time", return_value=T14_MS / 1000 + 5):
         data = await ohlcv_pipeline.fetch_ohlcv(client, "BNBUSDT", "1h", days_back=2)
     assert [d.open_time for d in data] == [datetime(2026, 10, 25, 13, 0)]
+
+
+# ---------------------------------------------------------------------------
+# 2026-11-21 — backfill phải đủ sâu cho confluence (diễn tập khởi động sạch)
+# ---------------------------------------------------------------------------
+def _confluence_candle_limit() -> int:
+    """limit= của fetch_ohlcv_from_db trong analyze_confluence, đọc từ source (AST)."""
+    import ast
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[2] / "technical_analysis" / "confluence.py"
+    tree = ast.parse(src.read_text(encoding="utf-8"))
+    fn = next(
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.AsyncFunctionDef) and n.name == "analyze_confluence"
+    )
+    limits = [
+        kw.value.value
+        for call in ast.walk(fn)
+        if isinstance(call, ast.Call)
+        and getattr(call.func, "id", None) == "fetch_ohlcv_from_db"
+        for kw in call.keywords
+        if kw.arg == "limit"
+    ]
+    assert len(limits) == 1, f"không tìm thấy đúng 1 limit= trong confluence: {limits}"
+    return limits[0]
+
+
+def test_backfill_mac_dinh_du_nen_1d_cho_confluence():
+    # Server bắt đầu với DB rỗng (D-2026-11-20d): backfill 90 ngày = 89 nến 1d
+    # < 200 nến confluence dùng → S/R trong sổ khác DB đủ lịch sử 26-28/60 ca
+    # (đo 2026-11-21). 1 ngày = 1 nến 1d; nến hôm nay chưa đóng → cần > limit.
+    import inspect
+
+    from data_pipeline.binance.ohlcv_pipeline import BACKFILL_DAYS_DEFAULT, backfill_all
+
+    limit = _confluence_candle_limit()
+    assert BACKFILL_DAYS_DEFAULT > limit
+    default = inspect.signature(backfill_all).parameters["days_back"].default
+    assert default == BACKFILL_DAYS_DEFAULT
