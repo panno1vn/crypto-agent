@@ -36,6 +36,13 @@ AIRFLOW_UID = 50000  # user của image apache/airflow
 # Thư mục host mà container airflow GHI (docker-compose.prod.yml): log task và
 # file hash ngày của dag_ledger_daily. Mã nguồn mount rw nhưng chỉ đọc.
 AIRFLOW_WRITE_DIRS = ("logs/airflow", "ledger")
+# Đường dẫn TRONG container airflow phải ghi được (bind mount + named volume
+# cache model). Volume tạo sai chủ thì Dockerfile mới không sửa được → kiểm ở đây.
+CONTAINER_WRITE_PATHS = (
+    "/opt/airflow/logs",
+    "/opt/airflow/ledger",
+    "/home/airflow/.cache/huggingface",
+)
 
 
 @dataclass(frozen=True)
@@ -282,6 +289,21 @@ class Bootstrap:
         self.wait("scheduler Airflow", ok, timeout=600)
         return "scheduler sống"
 
+    def writable(self) -> str:
+        """uid 50000 ghi được mọi chỗ cần ghi (EC2 21/11: log + cache model chủ root)."""
+        bad = []
+        for path in CONTAINER_WRITE_PATHS:
+            r = self.run(("docker", "exec", self.n.airflow, "test", "-w", path), 30)
+            if r.returncode != 0:
+                bad.append(path)
+        if bad:
+            raise StepError(
+                f"container {self.n.airflow} không ghi được {bad} → "
+                f"docker exec -u 0 {self.n.airflow} chown -R {AIRFLOW_UID}:0 "
+                + " ".join(bad)
+            )
+        return f"ghi được {len(CONTAINER_WRITE_PATHS)} thư mục"
+
     def preflight(self) -> str:
         out = self.af("python", "-m", "agent.preflight_env", timeout=180)
         return out.strip().splitlines()[-1] if out.strip() else "OK"
@@ -412,6 +434,7 @@ class Bootstrap:
         )
         steps += [
             ("Airflow sẵn sàng", self.airflow_ready),
+            ("Quyền ghi trong container", self.writable),
             ("preflight_env", self.preflight),
             ("Import DAG", self.import_errors),
             ("torch trong image", self.torch),

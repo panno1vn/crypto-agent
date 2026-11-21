@@ -39,3 +39,11 @@ RUN pip uninstall -y apache-airflow-providers-google gcloud-aio-auth \
     gcloud-aio-bigquery gcloud-aio-storage
 # Phụ thuộc vỡ → BUILD ĐỎ, không để lộ ra lúc DAG chạy (fail loudly).
 RUN python -m pip check
+
+# EC2 2026-11-21: volume `huggingface_cache` mount vào /home/airflow/.cache/
+# huggingface; image không có thư mục này → Docker tạo volume MỚI với chủ root →
+# FinBERT/SBERT tải model lần đầu PermissionError (task sentiment đỏ). Thư mục có
+# sẵn trong image (tạo bằng USER airflow, uid 50000) → Docker chép chủ/quyền của
+# nó sang volume rỗng lúc tạo. Volume ĐÃ tạo sai chủ thì không đổi: bootstrap
+# kiểm "ghi được" và in lệnh chown.
+RUN mkdir -p /home/airflow/.cache/huggingface

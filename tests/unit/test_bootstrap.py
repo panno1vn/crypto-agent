@@ -45,6 +45,7 @@ class FakeStack:
         self.bad_channels = ""
         self.fail_dag = None
         self.n_channels = 19
+        self.unwritable = set()
 
     def _json(self, data):
         return _ok(f"{LOG}\n{json.dumps(data)}\n")
@@ -65,6 +66,8 @@ class FakeStack:
             if "WHERE NOT ok" in sql:
                 return _ok(self.bad_channels)
         args = cmd[3:] if cmd[:2] == ("docker", "exec") else cmd
+        if args[:2] == ("test", "-w"):
+            return _ok(code=1 if args[2] in self.unwritable else 0)
         if args[:3] == ("airflow", "jobs", "check"):
             return _ok("Found one alive job.")
         if args[:1] == ("python",):
@@ -230,3 +233,26 @@ def test_thu_muc_airflow_ghi_phai_thuoc_uid_50000(tmp_path, monkeypatch):
     )  # thư mục test thuộc user hiện tại
     with pytest.raises(StepError, match="logs/airflow ledger phải là thư mục chủ uid"):
         _boot(FakeStack(), tmp_path).files()
+
+
+def test_cache_model_khong_ghi_duoc_thi_dung_truoc_khi_chay_dag(tmp_path):
+    # EC2 2026-11-21: volume huggingface_cache tạo mới chủ root → FinBERT
+    # PermissionError, dag_sentiment_pipeline failed giữa bước bật DAG.
+    stack, lines = FakeStack(), []
+    stack.unwritable = {"/home/airflow/.cache/huggingface"}
+    assert _boot(stack, tmp_path, lines).run_all(skip_up=True) == 1
+    msg = next(ln for ln in lines if "LỖI" in ln)
+    assert "docker exec -u 0 crypto_airflow chown -R 50000:0" in msg
+    assert "/home/airflow/.cache/huggingface" in msg
+    assert stack.triggered() == []
+
+
+def test_dockerfile_tao_san_thu_muc_cache_model():
+    # Volume rỗng mới nhận chủ/quyền của thư mục CÓ SẴN trong image.
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    dockerfile = (root / "Dockerfile.airflow").read_text(encoding="utf-8")
+    prod = (root / "docker-compose.prod.yml").read_text(encoding="utf-8")
+    assert "huggingface_cache:/home/airflow/.cache/huggingface" in prod
+    assert "RUN mkdir -p /home/airflow/.cache/huggingface" in dockerfile
