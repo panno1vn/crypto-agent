@@ -218,3 +218,15 @@ def test_mac_dinh_in_ngay_khong_dem(tmp_path, capsys, monkeypatch):
     )
     Bootstrap(tmp_path, tmp_path / ".env", run=FakeStack()).out("x")
     assert seen == [True]
+
+
+def test_thu_muc_airflow_ghi_phai_thuoc_uid_50000(tmp_path, monkeypatch):
+    # EC2 2026-11-21: logs/airflow do Docker tự tạo (chủ root) → Airflow crash
+    # PermissionError, restart mãi; bootstrap chờ scheduler 600 giây rồi mới báo.
+    for d in ("logs/airflow", "ledger"):
+        (tmp_path / d).mkdir(parents=True)
+    monkeypatch.setattr(
+        bootstrap, "AIRFLOW_UID", -1
+    )  # thư mục test thuộc user hiện tại
+    with pytest.raises(StepError, match="logs/airflow ledger phải là thư mục chủ uid"):
+        _boot(FakeStack(), tmp_path).files()

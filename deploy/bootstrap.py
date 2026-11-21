@@ -32,6 +32,10 @@ from pathlib import Path
 from typing import Callable, List, Optional, Sequence
 
 COMPOSE_FILE = "docker-compose.prod.yml"
+AIRFLOW_UID = 50000  # user của image apache/airflow
+# Thư mục host mà container airflow GHI (docker-compose.prod.yml): log task và
+# file hash ngày của dag_ledger_daily. Mã nguồn mount rw nhưng chỉ đọc.
+AIRFLOW_WRITE_DIRS = ("logs/airflow", "ledger")
 
 
 @dataclass(frozen=True)
@@ -225,6 +229,22 @@ class Bootstrap:
         if not (self.root / "secrets/ledger").is_dir():
             problems.append(
                 "thư mục secrets/ledger/ (rỗng được khi LEDGER_PUBLISH=none)"
+            )
+        # Bind mount airflow GHI vào: thiếu thì Docker tạo thư mục chủ root → uid
+        # 50000 trong container không ghi được log → crash lúc khởi động, restart
+        # mãi (EC2 2026-11-21: PermissionError '/opt/airflow/logs/scheduler').
+        bad_owner = [
+            d
+            for d in AIRFLOW_WRITE_DIRS
+            if not (self.root / d).is_dir()
+            or (self.root / d).stat().st_uid != AIRFLOW_UID
+        ]
+        if bad_owner:
+            dirs = " ".join(bad_owner)
+            problems.append(
+                f"{dirs} phải là thư mục chủ uid {AIRFLOW_UID} (user Airflow trong "
+                f"container): sudo install -d -o {AIRFLOW_UID} -g 0 {dirs} && "
+                f"sudo chown -R {AIRFLOW_UID}:0 {dirs}"
             )
         if problems:
             raise StepError("thiếu: " + "; ".join(problems))
