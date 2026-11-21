@@ -5,7 +5,8 @@ Ghi / đọc sổ tín hiệu append-only (docs/MVP_DESIGN.md §3.1-3.2).
 
 - signal_log_row: SignalRecord → dòng signal_log. Cột là bản tóm tắt để truy
   vấn (DECIMAL làm tròn); `inputs.final_signal` / `inputs.trade_setup` giữ bản
-  ĐẦY ĐỦ (float gốc, cả nearest_support/resistance mà prompt dùng).
+  ĐẦY ĐỦ (float gốc, cả nearest_support/resistance — từ ngữ cảnh v3 prompt
+  KHÔNG còn dùng S/R, chỉ hướng/mức rủi ro/R:R; advisory_prompt._setup_block).
 - record_from_row: dựng lại SignalRecord từ dòng đã ghi. Bước giải thích LUÔN
   đi từ sổ → lời giải thích khớp đúng tín hiệu đã ghi, kể cả khi retry sau sự
   cố (tính lại có thể ra tín hiệu khác vì tin đến muộn). Cột lệch JSON → raise.
