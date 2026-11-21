@@ -1,7 +1,6 @@
 import asyncio
 import os
 
-import yaml
 from dotenv import load_dotenv
 from telethon import TelegramClient
 from telethon.errors import FloodWaitError
@@ -12,12 +11,12 @@ api_id = int(os.getenv("TELEGRAM_API_ID"))
 api_hash = os.getenv("TELEGRAM_API_HASH")
 
 
-# 2. Đọc file YAML
+# 2. Danh sách kênh: nguồn duy nhất data_pipeline/telegram/channels.py
+#    (config/channels.yaml cũ đã xóa 2026-11-21). Chạy: PYTHONPATH=. python ...
 def load_channels():
-    with open("config/channels.yaml", "r", encoding="utf-8") as file:
-        data = yaml.safe_load(file)
-        # Gộp cả 2 list Anh và Việt lại thành 1 mảng duy nhất
-        return data["channels"]["english"] + data["channels"]["vietnamese"]
+    from data_pipeline.telegram.channels import active_usernames
+
+    return active_usernames()
 
 
 client = TelegramClient("crypto_session", api_id, api_hash)

@@ -2,27 +2,21 @@
 """
 data_pipeline/telegram/channel_config.py
 
-Load danh sách channel từ config/channels.yaml thay vì hardcode rải rác
-trong historical_scraper.py và realtime_listener.py.
+Danh sách kênh BỊ CẤM thu (EXCLUDED_CHANNELS) + filter_excluded.
 
-Chuẩn hóa: luôn bỏ dấu '@' ở đầu username. Telethon chấp nhận cả 2 dạng
-('whale_alert' và '@whale_alert') nhưng CheckpointManager dùng username
-làm tên file — nếu không chuẩn hóa, đổi qua lại có/không '@' sẽ tạo ra
-2 file checkpoint khác nhau cho cùng 1 channel và làm mất tiến độ resume.
+Danh sách kênh server thu nằm ở data_pipeline/telegram/channels.py
+(D-2026-11-20d). Bộ đọc config/channels.yaml cũ (load_channels, all_channels,
+vietnamese_channels, english_channels) đã xóa 2026-11-21: không code nào gọi,
+file YAML liệt kê kênh đã bỏ (whale_alert…) → nguồn thứ hai gây nhầm.
 """
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Optional
-
-import yaml
 
 from data_pipeline.logger import get_logger
 
 logger = get_logger(__name__)
-
-DEFAULT_CONFIG_PATH = Path("config/channels.yaml")
 
 # Kênh vẫn còn dữ liệu cũ trong telegram_messages nhưng KHÔNG được catch-up
 # nữa. DAG telegram_realtime_sync lấy danh sách kênh từ
@@ -59,57 +53,3 @@ def filter_excluded(
                 f"— sai tên? Loại trừ này không có tác dụng."
             )
     return kept
-
-
-def _normalize(username: str) -> str:
-    """Bỏ dấu '@' ở đầu nếu có, strip khoảng trắng thừa."""
-    return username.strip().lstrip("@")
-
-
-def load_channels(config_path: Optional[Path] = None) -> dict[str, list[str]]:
-    """
-    Đọc config/channels.yaml, trả về dict {'english': [...], 'vietnamese': [...]}
-    với mọi username đã chuẩn hóa bỏ '@'.
-
-    Raises:
-        FileNotFoundError: nếu file config không tồn tại — fail loud thay vì
-            âm thầm trả list rỗng, vì thiếu channel sẽ làm backfill/listener
-            chạy im lặng mà không có dữ liệu, rất khó phát hiện.
-    """
-    path = config_path or DEFAULT_CONFIG_PATH
-    if not path.exists():
-        raise FileNotFoundError(
-            f"Không tìm thấy {path}. Tạo file config/channels.yaml trước khi chạy."
-        )
-
-    with open(path, encoding="utf-8") as f:
-        data = yaml.safe_load(f)
-
-    raw = data.get("channels", {})
-    normalized = {
-        group: [_normalize(ch) for ch in channels] for group, channels in raw.items()
-    }
-
-    for group, channels in normalized.items():
-        logger.info(f"[CHANNEL_CONFIG] {group}: {len(channels)} channels")
-
-    return normalized
-
-
-def all_channels(config_path: Optional[Path] = None) -> list[str]:
-    """Trả về danh sách phẳng toàn bộ channel (english + vietnamese + mọi group khác)."""
-    grouped = load_channels(config_path)
-    flat: list[str] = []
-    for channels in grouped.values():
-        flat.extend(channels)
-    return flat
-
-
-def vietnamese_channels(config_path: Optional[Path] = None) -> list[str]:
-    """Chỉ lấy nhóm 'vietnamese' — tiện cho các tác vụ chỉ cần kênh tiếng Việt."""
-    return load_channels(config_path).get("vietnamese", [])
-
-
-def english_channels(config_path: Optional[Path] = None) -> list[str]:
-    """Chỉ lấy nhóm 'english'."""
-    return load_channels(config_path).get("english", [])

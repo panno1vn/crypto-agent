@@ -556,7 +556,7 @@ async def main():
         f"/{os.environ.get('POSTGRES_DB', 'crypto_agent')}"
     )
 
-    # Channels từ config/channels.yaml (hardcode tạm để test)
+    # Kênh thử tay (KHÔNG phải danh sách server: data_pipeline/telegram/channels.py)
     TEST_CHANNELS = [
         "@whale_alert",
         "@coingape",

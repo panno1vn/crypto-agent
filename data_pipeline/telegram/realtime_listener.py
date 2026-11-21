@@ -96,12 +96,10 @@ async def main() -> None:
         f"/{os.environ.get('POSTGRES_DB', 'crypto_agent')}"
     )
 
-    CHANNEL_LIST = [
-        "@whale_alert",
-        "@coingape",
-        "@CryptoComNews",
-        "@bitcoinist_com",
-    ]
+    # Cùng nguồn với DAG (D-2026-11-20d); danh sách cũ ở đây có kênh đã bỏ.
+    from data_pipeline.telegram.channels import active_usernames
+
+    CHANNEL_LIST = active_usernames()
 
     # batch_size=50: buffer 50 tin trước khi INSERT, periodic_flush đảm bảo
     # data không bị giữ quá 5 giây dù chưa đủ batch.
