@@ -35,3 +35,23 @@ def test_khong_ghi_de_session_co_san(tmp_path, monkeypatch):
 def test_duoi_file_phai_la_session(tmp_path):
     with pytest.raises(SystemExit, match=".session"):
         asyncio.run(t.main(tmp_path / "s.txt"))
+
+
+def test_noi_ro_kenh_nhan_ma_va_kenh_gui_lai():
+    # Pan 2026-11-21 trên EC2: script hỏi mã nhưng "không thấy mã" — bản đầu
+    # không nói Telegram gửi mã qua đâu. Kiểu dữ liệu thật của Telethon.
+    from telethon.tl.types import auth
+
+    sent = auth.SentCode(
+        type=auth.SentCodeTypeApp(length=5),
+        phone_code_hash="h",
+        next_type=auth.CodeTypeSms(),
+    )
+    text = t._describe(sent)
+    assert "APP Telegram" in text and "tick xanh" in text
+    assert "gõ r để gửi lại qua: SMS" in text
+    email = auth.SentCode(
+        type=auth.SentCodeTypeEmailCode(email_pattern="p***@x", length=6),
+        phone_code_hash="h",
+    )
+    assert "EMAIL" in t._describe(email) and "gõ r" not in t._describe(email)
