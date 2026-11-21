@@ -24,23 +24,24 @@ def run_telegram_sync():
     suốt 47 ngày vì chạy tay, không có gì giám sát), DAG chạy mỗi 15
     phút sẽ tự bắt kịp phần bị bỏ lỡ thay vì im lặng mất dữ liệu.
 
-    Lấy điểm resume trực tiếp từ DB (MAX(id) mỗi channel) — KHÔNG dùng
-    checkpoint file (checkpoints/telegram/*.json), vì file đó dùng cho
-    mục đích khác (đánh dấu đã quét NGƯỢC tới đâu ở lần backfill sâu
-    ban đầu) — dùng sai mục đích từng gây quét dư/quét thiếu.
+    Danh sách kênh: data_pipeline/telegram/channels.py (D-2026-11-20d) —
+    KHÔNG còn SELECT DISTINCT trên telegram_messages (server bắt đầu với DB
+    rỗng → không đọc kênh nào). Watermark, mốc kênh mới, cảnh báo kênh lỗi:
+    data_pipeline/telegram/channel_sync.py.
+
+    Resume từ DB (MAX(id) mỗi kênh + mốc) — KHÔNG dùng checkpoint file
+    (checkpoints/telegram/*.json), vì file đó dùng cho mục đích khác (đánh
+    dấu đã quét NGƯỢC tới đâu ở lần backfill sâu ban đầu).
     """
     import asyncio
     import os
 
-    import asyncpg
     from dotenv import load_dotenv
     from telethon import TelegramClient
 
-    from data_pipeline.telegram.channel_config import filter_excluded
-    from data_pipeline.telegram.historical_scraper import (
-        DatabaseWriter,
-        scrape_channel_history,
-    )
+    from agent.alerting import send_alert
+    from data_pipeline.telegram.channel_sync import run_sync
+    from data_pipeline.telegram.channels import active_usernames
     from rag.config import get_db_dsn
 
     load_dotenv()
@@ -52,57 +53,9 @@ def run_telegram_sync():
     DB_DSN = get_db_dsn()
 
     async def _sync():
-        conn = await asyncpg.connect(DB_DSN)
-        try:
-            channel_rows = await conn.fetch(
-                "SELECT DISTINCT channel_name FROM telegram_messages"
-            )
-            channels = filter_excluded([r["channel_name"] for r in channel_rows])
-            max_id_rows = await conn.fetch(
-                "SELECT channel_name, MAX(id) AS max_id "
-                "FROM telegram_messages GROUP BY channel_name"
-            )
-            max_ids = {r["channel_name"]: r["max_id"] for r in max_id_rows}
-        finally:
-            await conn.close()
-
         client = TelegramClient("crypto_session_dag_catchup", API_ID, API_HASH)
-        failed: list[str] = []
-        db_writer = DatabaseWriter(dsn=DB_DSN, batch_size=100)
-
         async with client:
-            await db_writer.connect()
-            try:
-                for channel in channels:
-                    try:
-                        count = 0
-                        async for msg in scrape_channel_history(
-                            client=client,
-                            channel=channel,
-                            limit=500,  # nhỏ — chạy mỗi 15p, không cần
-                            # quét sâu như backfill 1 lần
-                            offset_date=None,
-                            min_message_id=max_ids.get(channel),
-                            # Cũ nhất trước — xem docstring scrape_channel_history
-                            # (nợ #14): newest-first + limit làm mất tin ở giữa.
-                            oldest_first=True,
-                        ):
-                            await db_writer.write(msg)
-                            count += 1
-                        await db_writer.flush_remaining()
-                        if count:
-                            print(f"[TELEGRAM_SYNC] {channel}: {count} tin mới")
-                    except Exception as e:
-                        # 1 channel lỗi không chặn channel còn lại — cùng
-                        # nguyên tắc FIX 2 đã áp dụng ở ohlcv_pipeline.py.
-                        print(f"[TELEGRAM_SYNC] Lỗi ở {channel}: {e}")
-                        failed.append(channel)
-            finally:
-                await db_writer.close()
-        # (2026-10-08) Fail loudly: trước đây lỗi chỉ được print, DAG vẫn
-        # success kể cả khi mọi kênh lỗi.
-        if failed:
-            raise RuntimeError(f"[TELEGRAM_SYNC] {len(failed)} kênh lỗi: {failed}")
+            await run_sync(client, DB_DSN, active_usernames(), alert=send_alert)
 
     print("Bắt đầu đồng bộ dữ liệu Telegram (catch-up)...")
     asyncio.run(_sync())
