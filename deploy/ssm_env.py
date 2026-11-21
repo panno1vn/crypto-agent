@@ -37,6 +37,9 @@ SSM_PATH = "/crypto-agent/prod"
 REGION = "ap-southeast-1"  # = AWS_REGION của docker-compose.prod.yml (D-2026-10-30a)
 # Không nằm trong compose nhưng script vận hành trên host cần (deploy/backup_db.sh).
 OPS_VARS = ("BACKUP_S3_URI", "BACKUP_HEARTBEAT_URL")
+# Token BotFather: "<id bot>:<35 ký tự [A-Za-z0-9_-]>" (Bot API docs).
+BOT_TOKEN_VARS = ("TELEGRAM_BOT_TOKEN", "ALERT_BOT_TOKEN")
+_BOT_TOKEN_RE = re.compile(r"[0-9]{6,}:[A-Za-z0-9_-]{35}")
 
 COMPOSE = Path(__file__).resolve().parents[1] / "docker-compose.prod.yml"
 
@@ -93,6 +96,13 @@ def to_env(
             errors.append(f"{key}: rỗng")
         elif any(c in value for c in _BAD_VALUE_CHARS):
             errors.append(f"{key}: giá trị chứa nháy đơn hoặc xuống dòng")
+        elif key in BOT_TOKEN_VARS and not _BOT_TOKEN_RE.fullmatch(value):
+            # Chỉ độ dài, không in giá trị. EC2 2026-11-21: TELEGRAM_BOT_TOKEN dài
+            # 88 (2 chuỗi dán dính) → bot InvalidToken, restart mãi.
+            errors.append(
+                f"{key}: không đúng dạng token bot '<số>:<35 ký tự>' "
+                f"(dài {len(value)}, token chuẩn ~46) — dán thừa/thiếu?"
+            )
         values[key] = value
     missing = sorted(required - set(values))
     extra = sorted(set(values) - required)

@@ -48,8 +48,13 @@ def _params(values: dict, typ="SecureString") -> list:
     ]
 
 
+FAKE_TOKEN = "1234567890:" + "A" * 35  # đúng dạng BotFather, không phải token thật
+
+
 def _good() -> dict:
-    return {k: f"gia-tri-{k.lower()}" for k in REQUIRED}
+    values = {k: f"gia-tri-{k.lower()}" for k in REQUIRED}
+    values.update({k: FAKE_TOKEN for k in ssm_env.BOT_TOKEN_VARS})
+    return values
 
 
 def test_bien_bat_buoc_lay_tu_compose_prod():
@@ -89,6 +94,12 @@ def test_ghi_env_quyen_600_nhay_don_khong_in_gia_tri(tmp_path, capsys):
         (lambda v: v.update(APP_DB_PASSWORD="co'nhay"), "nháy đơn"),
         (lambda v: v.update(APP_DB_PASSWORD="hai\ndong"), "xuống dòng"),
         (lambda v: v.update(APP_DB_PASSWORD=""), "rỗng"),
+        # EC2 2026-11-21: 2 chuỗi dán dính (dài 88) → bot InvalidToken, restart mãi
+        (
+            lambda v: v.update(TELEGRAM_BOT_TOKEN=FAKE_TOKEN + ":" + FAKE_TOKEN),
+            "TELEGRAM_BOT_TOKEN: không đúng dạng token bot",
+        ),
+        (lambda v: v.update(ALERT_BOT_TOKEN="1234567890:ngan"), "ALERT_BOT_TOKEN"),
     ],
 )
 def test_ssm_sai_thi_dung_va_khong_ghi_file(tmp_path, capsys, mutate, expect):
@@ -96,7 +107,9 @@ def test_ssm_sai_thi_dung_va_khong_ghi_file(tmp_path, capsys, mutate, expect):
     mutate(values)
     out = tmp_path / ".env"
     assert ssm_env.main([str(out)], runner=_runner(_params(values))) == 1
-    assert expect in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert expect in printed
+    assert FAKE_TOKEN not in printed  # chỉ độ dài, không bao giờ giá trị
     assert not out.exists()
 
 
