@@ -442,3 +442,28 @@ class MonitorState(Base):
         DateTime, nullable=False
     )  # naive UTC, lúc chuyển sang trạng thái này
     checked_at = Column(DateTime, nullable=False)
+
+
+class TelegramChannelState(Base):
+    """
+    Mốc + trạng thái từng kênh của telegram_realtime_sync (2026-11-21,
+    D-2026-11-20d). Kênh lỗi chỉ báo khi ĐỔI trạng thái (như monitor_state),
+    một kênh hỏng không làm DAG đỏ mỗi 15 phút.
+
+    baseline_msg_id: id tin MỚI NHẤT lúc kênh được thêm (0 = kênh chưa có tin;
+    NULL = chưa lấy được mốc). Watermark = max(MAX(id) trong telegram_messages,
+    baseline_msg_id) — mốc phải nằm ở đây vì tin mới nhất có thể không có text
+    (ảnh, sticker) nên không vào telegram_messages được.
+    """
+
+    __tablename__ = "telegram_channel_state"
+
+    channel_name = Column(String(100), primary_key=True)
+    baseline_msg_id = Column(BigInteger, nullable=True)
+    baseline_at = Column(DateTime, nullable=True)  # naive UTC
+    ok = Column(Boolean, nullable=False)
+    detail = Column(Text, nullable=False)
+    since = Column(
+        DateTime, nullable=False
+    )  # naive UTC, lúc chuyển sang trạng thái này
+    checked_at = Column(DateTime, nullable=False)

@@ -106,6 +106,8 @@ MATRIX: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     # indicator_pipeline: ON CONFLICT DO UPDATE
     "technical_indicators": (RIU, NONE),
     "monitor_state": (RIU, NONE),
+    # dag telegram_realtime_sync: mốc kênh mới + trạng thái lỗi (ON CONFLICT DO UPDATE)
+    "telegram_channel_state": (RIU, NONE),
     # bot_users là dữ liệu cá nhân: phía Airflow không đọc
     "bot_users": (NONE, RIU),
     "bot_push_cursor": (NONE, RIU),
