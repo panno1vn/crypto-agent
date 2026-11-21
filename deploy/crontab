@@ -4,7 +4,7 @@
 # `git checkout <tag>` tại CHỖ, không clone thư mục mới, để đường dẫn dưới đây đúng):
 #   mkdir -p ~/crypto-ops
 #   sed "s#__REPO__#$PWD#g; s#__OPS__#$HOME/crypto-ops#g" deploy/crontab | crontab -
-#   crontab -l | grep -c __ && echo "CÒN placeholder"   # phải in 0
+#   crontab -l | grep -v '^#' | grep -c __   # phải in 0 (bỏ dòng chú thích: dòng này cũng chứa __)
 # Amazon Linux 2023 KHÔNG cài cron sẵn: sudo dnf install -y cronie && sudo systemctl enable --now crond
 #
 # Giờ = UTC (EC2 mặc định UTC). Mọi lệnh ghi vào __OPS__/cron.log.

@@ -300,3 +300,14 @@ def test_script_bash_strict_mode(name):
     assert ":-" not in text.replace("${PG_CONTAINER:-crypto_postgres}", "").replace(
         "${AF_CONTAINER:-crypto_airflow}", ""
     )
+
+
+def test_lenh_kiem_placeholder_bo_dong_chu_thich():
+    # EC2 2026-11-21: lệnh kiểm cũ `crontab -l | grep -c __` in 1 dù cài đúng —
+    # chính dòng chú thích hướng dẫn chứa "__". Lệnh kiểm phải bỏ dòng '#'.
+    raw = (ROOT / "deploy/crontab").read_text()
+    assert "crontab -l | grep -v '^#' | grep -c __" in raw
+    rendered = raw.replace("__REPO__", "/repo").replace("__OPS__", "/ops")
+    assert [
+        ln for ln in rendered.splitlines() if not ln.startswith("#") and "__" in ln
+    ] == []
