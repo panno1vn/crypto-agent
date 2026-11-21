@@ -79,16 +79,50 @@ async def _login(client) -> None:
     sent = await client.send_code_request(phone)
     print(_describe(sent))
     while True:
-        code = input("Mã đăng nhập (hoặc r = gửi lại qua kênh khác): ").strip()
-        if code.lower() != "r":
+        can_resend = getattr(sent, "next_type", None) is not None
+        hint = " (hoặc r = gửi lại qua kênh khác)" if can_resend else ""
+        code = input(f"Mã đăng nhập{hint}: ").strip()
+        if code.lower() != "r" or not can_resend:
             break
         # Lần 2 cùng số: Telethon gọi auth.ResendCodeRequest → kênh next_type.
+        # Không có next_type mà vẫn gửi lại → SendCodeUnavailableError (EC2 21/11).
         sent = await client.send_code_request(phone)
         print(_describe(sent))
     try:
         await client.sign_in(phone, code)
     except SessionPasswordNeededError:
         await client.sign_in(password=getpass.getpass("Mật khẩu 2 lớp: "))
+
+
+QR_ROUNDS = 6  # mỗi QR sống ~30 giây (QRLogin.expires) → tối đa ~3 phút
+
+
+async def _login_qr(client) -> None:
+    """
+    Đăng nhập KHÔNG cần mã: quét QR bằng app đang đăng nhập tài khoản server
+    (Cài đặt → Thiết bị → Liên kết thiết bị máy tính). Dùng khi mã gửi vào app
+    nhưng không thấy (EC2 2026-11-21: SentCodeTypeApp, không có kênh gửi lại).
+    QRLogin.wait raise asyncio.TimeoutError khi QR hết hạn → recreate.
+    """
+    import segno
+    from telethon.errors import SessionPasswordNeededError
+
+    qr = await client.qr_login()
+    for i in range(1, QR_ROUNDS + 1):
+        segno.make(qr.url, error="l").terminal(compact=True)
+        print(
+            f"[QR {i}/{QR_ROUNDS}] App Telegram của tài khoản SERVER → Cài đặt → "
+            "Thiết bị → Liên kết thiết bị máy tính → quét mã trên. QR đổi sau ~30 giây."
+        )
+        try:
+            await qr.wait()
+            return
+        except asyncio.TimeoutError:
+            await qr.recreate()
+        except SessionPasswordNeededError:
+            await client.sign_in(password=getpass.getpass("Mật khẩu 2 lớp: "))
+            return
+    raise SystemExit(f"LỖI  hết {QR_ROUNDS} lượt QR mà chưa quét")
 
 
 async def _check_channels(client, channels: list[str]) -> list[str]:
@@ -105,7 +139,7 @@ async def _check_channels(client, channels: list[str]) -> list[str]:
     return bad
 
 
-async def main(out: Path) -> int:
+async def main(out: Path, qr: bool = False) -> int:
     from telethon import TelegramClient
 
     from data_pipeline.telegram.channels import active_usernames
@@ -124,7 +158,7 @@ async def main(out: Path) -> int:
     await client.connect()
     try:
         if not await client.is_user_authorized():
-            await _login(client)
+            await (_login_qr(client) if qr else _login(client))
         me = await client.get_me()
         print(f"Đăng nhập: id={me.id} username={me.username or '(không có)'}")
         channels = active_usernames()
@@ -143,4 +177,8 @@ async def main(out: Path) -> int:
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--out", type=Path, required=True, help="đường dẫn file .session")
-    sys.exit(asyncio.run(main(p.parse_args().out)))
+    p.add_argument(
+        "--qr", action="store_true", help="đăng nhập bằng quét QR thay vì mã"
+    )
+    a = p.parse_args()
+    sys.exit(asyncio.run(main(a.out, qr=a.qr)))
