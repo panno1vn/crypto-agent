@@ -204,3 +204,17 @@ def test_thieu_file_truoc_up_neu_du_ten(tmp_path):
         "secrets/ledger",
     ):
         assert need in msg
+
+
+def test_mac_dinh_in_ngay_khong_dem(tmp_path, capsys, monkeypatch):
+    # EC2 2026-11-21: chạy qua `| tee` không thấy dòng [n/9] nào — print mặc định
+    # bị đệm khi stdout là pipe. out mặc định phải flush.
+    import builtins
+
+    seen = []
+    real = builtins.print
+    monkeypatch.setattr(
+        builtins, "print", lambda *a, **k: (seen.append(k.get("flush")), real(*a, **k))
+    )
+    Bootstrap(tmp_path, tmp_path / ".env", run=FakeStack()).out("x")
+    assert seen == [True]

@@ -145,10 +145,13 @@ class Bootstrap:
         names: Names = Names(),
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
-        out: Callable[[str], None] = print,
+        out: Callable[[str], None] = None,
     ):
         self.root, self.env_file, self.run = root, env_file, run
-        self.n, self.sleep, self.clock, self.out = names, sleep, clock, out
+        # flush: chạy qua `| tee` thì stdout là pipe → Python đệm theo khối, không
+        # thấy tiến độ suốt hàng chục phút (EC2 2026-11-21).
+        self.n, self.sleep, self.clock = names, sleep, clock
+        self.out = out or (lambda s: print(s, flush=True))
 
     # ---------------------------------------------------------------- tiện ích
     def sh(self, *cmd: str, timeout: int = 120, what: str = "") -> str:
