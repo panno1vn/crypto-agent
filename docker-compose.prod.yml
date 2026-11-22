@@ -204,7 +204,14 @@ services:
       # Dev có biến riêng; prod dùng CHUNG biến với Airflow → bot không thể
       # đọc sổ của version khác version đang ghi.
       BOT_STRATEGY_VERSION: ${STRATEGY_VERSION:?Thiếu STRATEGY_VERSION}
-      # Đọc 3 bảng sổ, ghi 3 bảng bot (agent/db_roles.py MATRIX).
+      # /gopy chuyển góp ý sang bot cảnh báo (chỉ gửi, không long-poll →
+      # dùng chung token với airflow không bị Conflict).
+      ALERT_BOT_TOKEN: ${ALERT_BOT_TOKEN:?Thiếu ALERT_BOT_TOKEN (bot cảnh báo, token mới cho server)}
+      ALERT_CHAT_ID: ${ALERT_CHAT_ID:?Thiếu ALERT_CHAT_ID}
+      # Khóa HMAC băm user id trong bot_command_log (openssl rand -hex 32).
+      # Đổi khóa = mọi người thành "người mới" trong số đếm → tạo MỘT lần.
+      BOT_USAGE_HASH_KEY: ${BOT_USAGE_HASH_KEY:?Thiếu BOT_USAGE_HASH_KEY (openssl rand -hex 32)}
+      # Đọc 3 bảng sổ, ghi 5 bảng bot (agent/db_roles.py MATRIX).
       POSTGRES_USER: bot_rw
       POSTGRES_PASSWORD: ${BOT_DB_PASSWORD:?Thiếu BOT_DB_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:?Thiếu POSTGRES_DB trong .env}

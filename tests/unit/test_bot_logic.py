@@ -6,7 +6,18 @@ from types import SimpleNamespace
 import pytest
 
 from bot import texts
-from bot.logic import CoinArgError, can_receive_push, has_consent, parse_coin_arg
+from bot.logic import (
+    OTHER_COMMAND,
+    CoinArgError,
+    FeedbackError,
+    can_receive_push,
+    command_name,
+    has_consent,
+    may_consent,
+    parse_coin_arg,
+    parse_feedback,
+    usage_user_hash,
+)
 
 SHA = texts.disclaimer_sha256()
 
@@ -66,3 +77,79 @@ def test_parse_coin(arg, pair):
 def test_coin_ngoai_danh_sach_raise(arg):
     with pytest.raises(CoinArgError):
         parse_coin_arg(arg)
+
+
+# --------------------------------------------------------------------------
+# A — giới hạn số người
+# --------------------------------------------------------------------------
+
+
+def test_nguoi_moi_vao_khi_con_cho_bi_chan_khi_du():
+    new = user(consent_at=None, sha=None)
+    assert may_consent(new, 49, 50) is True
+    assert may_consent(new, 50, 50) is False
+    assert may_consent(new, 51, 50) is False  # thừa (vd hạ cap) vẫn chặn
+
+
+def test_nguoi_cu_dong_y_lai_ban_moi_khong_bi_gioi_han_chan():
+    old = user(sha="0" * 64)  # đồng ý bản điều khoản cũ
+    assert may_consent(old, 50, 50) is True
+
+
+# --------------------------------------------------------------------------
+# B — /gopy
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", [None, "", "/gopy", "/gopy   ", "/gopy@test_bot \n "])
+def test_gop_y_rong_bao_cach_dung(text):
+    with pytest.raises(FeedbackError, match="Gõ góp ý ngay sau lệnh"):
+        parse_feedback(text, 1000)
+
+
+def test_gop_y_giu_xuong_dong_bo_ten_lenh():
+    assert parse_feedback("/gopy  Dòng 1\nDòng 2 ", 1000) == "Dòng 1\nDòng 2"
+    assert parse_feedback("/gopy@test_bot hay", 1000) == "hay"
+
+
+def test_gop_y_dung_gioi_han_thi_nhan_vuot_thi_tu_choi():
+    assert parse_feedback("/gopy " + "a" * 10, 10) == "a" * 10
+    with pytest.raises(FeedbackError, match="dài 11 ký tự, tối đa 10"):
+        parse_feedback("/gopy " + "a" * 11, 10)
+
+
+# --------------------------------------------------------------------------
+# D — tên lệnh lưu vào bot_command_log
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text, name",
+    [
+        ("/tinhieu btc", "tinhieu"),
+        ("/TinHieu@test_bot", "tinhieu"),
+        ("/gopy nội dung riêng tư", "gopy"),
+        ("/start", "start"),
+        # không lưu chuỗi người dùng gõ: lệnh lạ / tin thường → "khac"
+        ("/matkhau 123456", OTHER_COMMAND),
+        ("chào bot", OTHER_COMMAND),
+        ("", OTHER_COMMAND),
+        (None, OTHER_COMMAND),
+    ],
+)
+def test_ten_lenh(text, name):
+    assert command_name(text) == name
+
+
+def test_bam_user_id_la_hmac_khong_phai_sha256_tran():
+    import hashlib
+
+    h = usage_user_hash("k" * 64, 123456789)
+    assert len(h) == 64 and h == usage_user_hash("k" * 64, 123456789)
+    assert h != usage_user_hash("k" * 64, 123456780)  # người khác → mã khác
+    assert h != usage_user_hash("j" * 64, 123456789)  # đổi khóa → mã khác
+    # sha256 trần của id ~10 chữ số thử hết được → không được trùng với nó
+    assert h != hashlib.sha256(b"123456789").hexdigest()
+    # vector cố định: đổi thuật toán (vd encode khác) thì số đếm cũ không nối
+    # được với số mới — phải đỏ để người sửa biết
+    assert h == "376d66e991c7e6cb184e234ecda0a3354556f8b9fa7fa21a474d2705be2fc203"

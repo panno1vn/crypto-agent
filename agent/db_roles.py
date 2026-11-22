@@ -8,7 +8,7 @@ quyền nó cần (2026-11-20, bộ deploy phần 2).
     role          dùng bởi                         được làm
     crypto_app    DAG Airflow (POSTGRES_USER)      5 bảng sổ: SELECT + INSERT;
                                                    bảng dữ liệu: theo MATRIX
-    bot_rw        bot Telegram                     đọc 3 bảng sổ; đọc/ghi 3 bảng bot
+    bot_rw        bot Telegram                     đọc 3 bảng sổ; ghi 5 bảng bot
     airflow_meta  metadata Airflow (airflow_db)    owner airflow_db; KHÔNG vào DB nghiệp vụ
 
 Superuser của image Postgres (POSTGRES_USER trong .env) chỉ còn ở container
@@ -111,6 +111,11 @@ MATRIX: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     # bot_users là dữ liệu cá nhân: phía Airflow không đọc
     "bot_users": (NONE, RIU),
     "bot_push_cursor": (NONE, RIU),
+    # /gopy (2026-11-21): UPDATE để ghi forwarded_at; chứa nội dung người dùng
+    # viết → Airflow không đọc
+    "bot_feedback": (NONE, RIU),
+    # đếm lượt lệnh: chỉ thêm; báo cáo tuần đọc bằng superuser cho tới khi có job riêng
+    "bot_command_log": (NONE, RI),
     # dag_monitor đọc nhịp bot
     "bot_heartbeat": (R, RIU),
 }

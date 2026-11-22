@@ -4,14 +4,19 @@ bot/texts.py: văn bản cố định của bot.
 - /start gửi INTRO + DISCLAIMER trong MỘT tin (bot/app.py), các hằng còn lại
   cũng gửi nguyên văn (không qua fit_telegram) — Telegram giới hạn 4096 ký tự,
   đếm theo đơn vị UTF-16 (emoji ngoài BMP = 2). Vượt → Telegram trả lỗi, lệnh hỏng.
-- Điều 7 của DISCLAIMER là cam kết "bot lưu gì": mỗi cột bot_users phải được
-  nêu trong văn bản HOẶC nằm trong danh sách miễn kèm lý do. Thêm cột mà chưa
-  quyết → test đỏ. (Sửa văn bản = hash đổi = người dùng phải /dongy lại.)
+- Điều 7 của DISCLAIMER là cam kết "bot lưu gì": mỗi cột của bot_users,
+  bot_feedback, bot_command_log phải được nêu trong văn bản. Thêm cột mà chưa
+  sửa điều 7 → test đỏ. (Sửa văn bản = hash đổi = người dùng phải /dongy lại.)
 """
 
+import pytest
+
 from bot import texts
+from bot.app import COMMANDS_HINT
+from bot.config import FEEDBACK_MAX_PER_DAY, MAX_BETA_USERS
 from bot.format import TELEGRAM_MAX_LEN
-from data_pipeline.models import BotUser
+from bot.logic import KNOWN_COMMANDS
+from data_pipeline.models import BotCommandLog, BotFeedback, BotUser
 
 
 def tg_len(s: str) -> int:
@@ -33,25 +38,54 @@ def test_tg_len_dem_emoji_la_hai():
     assert tg_len("Điều khoản") == len("Điều khoản")
 
 
-# cột bot_users → cụm từ PHẢI có nguyên văn trong DISCLAIMER (điều 7)
+# cột → cụm từ PHẢI có nguyên văn trong DISCLAIMER (điều 7). Mọi bảng chứa
+# dữ liệu gắn với người dùng hoặc hành vi của họ đều phải phủ ở đây.
 DISCLOSED = {
-    "telegram_user_id": "mã người dùng Telegram",
-    "consent_at": "thời điểm bạn đồng ý",
-    "consent_text_sha256": "mã nhận dạng bản điều khoản",
-    "subscribed": "trạng thái theo dõi",
-}
-# Cột KHÔNG nêu riêng trong điều 7 — lý do ghi rõ. 2026-10-27: hai cột thời
-# điểm kỹ thuật này CHƯA được nêu; Pan quyết có thêm vào khi sửa văn bản lần sau.
-NOT_DISCLOSED = {
-    "created_at": "lúc tạo dòng (lần /start đầu) — chưa nêu, chờ Pan",
-    "updated_at": "lúc dòng đổi gần nhất — chưa nêu, chờ Pan",
+    "bot_users": {
+        "telegram_user_id": "mã người dùng Telegram",
+        "consent_at": "thời điểm bạn đồng ý",
+        "consent_text_sha256": "mã nhận dạng bản điều khoản",
+        "subscribed": "trạng thái theo dõi",
+        # 2026-11-21: nêu khi sửa văn bản lần này (trước đó để "chờ Pan")
+        "created_at": "thời điểm bạn bắt đầu dùng bot",
+        "updated_at": "lần cập nhật gần nhất",
+    },
+    "bot_feedback": {
+        "telegram_user_id": "mã người dùng Telegram",
+        "text": "nội dung góp ý bạn gửi bằng /gopy",
+        "created_at": "kèm thời điểm gửi",
+        "forwarded_at": "góp ý được chuyển cho Pan đọc",
+        "id": "không kèm mã người dùng",  # id góp ý là thứ Pan nhận được
+    },
+    "bot_command_log": {
+        "command": "bot ghi tên lệnh",
+        "created_at": "thời điểm và một mã băm",
+        "user_hash": "mã băm một chiều từ mã người dùng của bạn",
+        "id": "Mỗi lần bạn dùng lệnh",
+    },
 }
 
 
-def test_dieu_7_phu_moi_cot_bot_users():
-    cols = {c.name for c in BotUser.__table__.columns}
-    assert cols == set(DISCLOSED) | set(
-        NOT_DISCLOSED
-    ), "bot_users đổi cột: quyết nêu trong điều 7 (DISCLOSED) hay miễn (NOT_DISCLOSED)"
-    for col, phrase in DISCLOSED.items():
-        assert phrase in texts.DISCLAIMER, col
+@pytest.mark.parametrize("model", [BotUser, BotFeedback, BotCommandLog])
+def test_dieu_7_phu_moi_cot_bang_nguoi_dung(model):
+    table = model.__tablename__
+    cols = {c.name for c in model.__table__.columns}
+    assert cols == set(
+        DISCLOSED[table]
+    ), f"{table} đổi cột: phải nêu trong điều 7 DISCLAIMER (= người dùng /dongy lại)"
+    for col, phrase in DISCLOSED[table].items():
+        assert phrase in texts.DISCLAIMER, (table, col)
+
+
+def test_dieu_khoan_neu_dung_gioi_han_nguoi_dung():
+    assert f"tối đa {MAX_BETA_USERS} người" in texts.DISCLAIMER
+    assert str(MAX_BETA_USERS) in texts.BETA_FULL
+    assert str(FEEDBACK_MAX_PER_DAY) in texts.FEEDBACK_LIMIT
+
+
+def test_danh_sach_lenh_cho_nguoi_dung_co_du_lenh():
+    for name in KNOWN_COMMANDS:
+        if name in ("start", "dongy"):  # HOW_IT_WORKS dành cho người đã vào
+            continue
+        assert f"/{name}" in texts.HOW_IT_WORKS, name
+        assert f"/{name}" in COMMANDS_HINT, name

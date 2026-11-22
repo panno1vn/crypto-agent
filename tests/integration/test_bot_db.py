@@ -11,6 +11,10 @@ Bot Telegram trên Postgres THẬT (crypto_agent_test, cùng DSN với conftest.
   tắt theo dõi, chạy lại không gửi trùng, tín hiệu cũ không đẩy.
 - nhịp (bot_heartbeat): ghi mỗi vòng, đếm tin gửi lỗi (không tính chặn bot),
   vòng lỗi ghi tên lỗi mà không cập nhật last_ok_at.
+- cơ chế người dùng (A+B+D, 2026-11-21): giới hạn MAX_BETA_USERS ở /dongy (người
+  cũ đồng ý lại không bị chặn); /gopy lưu + giới hạn/ngày + chuyển sang chat
+  cảnh báo đúng một lần (gửi lỗi thì vòng sau gửi lại); bot_command_log chỉ có
+  tên lệnh; xóa bot_users xóa luôn góp ý.
 """
 
 import asyncio
@@ -18,19 +22,22 @@ import time
 from datetime import datetime, timedelta
 
 import pytest_asyncio
-from sqlalchemy import insert, select
+from sqlalchemy import delete, distinct, func, insert, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from telegram import Update
 
 from bot import texts
-from bot.app import build_application, make_sender
-from bot.config import load_settings
-from bot.push import CURSOR_NAME, PUSH_HEADER, push_loop, push_once
+from bot.app import build_application, make_alert_bot, make_forwarder, make_sender
+from bot.config import FEEDBACK_MAX_PER_DAY, MAX_BETA_USERS, load_settings
+from bot.logic import usage_user_hash
+from bot.push import CURSOR_NAME, PUSH_HEADER, push_loop, push_once, utc_now
 from conftest import integration_db_dsn
 from data_pipeline.models import (
     BOT_HEARTBEAT_PUSH,
     Advisory,
     Base,
+    BotCommandLog,
+    BotFeedback,
     BotHeartbeat,
     BotPushCursor,
     BotUser,
@@ -52,6 +59,9 @@ SETTINGS = load_settings(
         "POSTGRES_HOST": "h",
         "POSTGRES_PORT": "5432",
         "POSTGRES_DB": "d",
+        "ALERT_BOT_TOKEN": "456:alert",
+        "ALERT_CHAT_ID": "-100123",
+        "BOT_USAGE_HASH_KEY": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
     }
 )
 
@@ -354,12 +364,14 @@ async def test_khong_co_advisory_moi_thi_khong_lam_gi(sf):
 
 async def loop(sf, fake, *, cycles, now=NOW):
     app = build_application(SETTINGS, sf, request=fake, updates_request=fake)
-    async with app:
+    alert = make_alert_bot(SETTINGS, request=fake)
+    async with app, alert:
         await push_loop(
             sf,
             make_sender(app),
             strategy_version=VERSION,
             consent_sha256=SHA,
+            forward=make_forwarder(alert, SETTINGS.alert_chat_id),
             stop=asyncio.Event(),
             interval_s=0,
             clock=lambda: now,
@@ -401,3 +413,165 @@ async def test_nhip_vong_loi_ghi_ten_loi_khong_cap_nhat_last_ok(sf):
     hb = await heartbeat(sf)
     assert hb.beat_at == later and hb.last_ok_at == NOW
     assert hb.last_error == "ValueError" and hb.failed_sends == 0
+
+
+# --------------------------------------------------------------------------
+# Cơ chế người dùng (A+B+D, Pan chọn 2026-11-21)
+# --------------------------------------------------------------------------
+
+ALERT_CHAT = SETTINGS.alert_chat_id
+
+
+async def fill_beta(sf, n=MAX_BETA_USERS):
+    """n người từng đồng ý; một nửa đồng ý bản điều khoản CŨ (vẫn chiếm chỗ)."""
+    for uid in range(1000, 1000 + n):
+        await add_user(sf, uid, sha=SHA if uid % 2 else "0" * 64)
+
+
+async def test_du_nguoi_thi_nguoi_moi_bi_tu_choi(sf):
+    await fill_beta(sf)
+    sent = await talk(sf, (7, "/start"), (7, "/dongy"), (7, "/tinhieu btc"))
+    assert sent[1][1] == texts.BETA_FULL
+    assert sent[2][1] == texts.NEED_CONSENT
+    async with sf() as s:
+        assert (await s.get(BotUser, 7)).consent_at is None
+
+
+async def test_con_mot_cho_thi_vao_duoc(sf):
+    await fill_beta(sf, MAX_BETA_USERS - 1)
+    sent = await talk(sf, (7, "/start"), (7, "/dongy"), (8, "/start"), (8, "/dongy"))
+    assert [t for _, t in sent[1::2]] == [texts.CONSENT_OK, texts.BETA_FULL]
+
+
+async def test_nguoi_cu_dong_y_lai_ban_moi_khi_da_du(sf):
+    await fill_beta(sf)
+    sent = await talk(sf, (1000, "/dongy"))  # 1000 chẵn → đang ở bản cũ
+    assert sent == [(1000, texts.CONSENT_OK)]
+    async with sf() as s:
+        assert (await s.get(BotUser, 1000)).consent_text_sha256 == SHA
+
+
+async def feedback_rows(sf):
+    async with sf() as s:
+        return (
+            (await s.execute(select(BotFeedback).order_by(BotFeedback.id)))
+            .scalars()
+            .all()
+        )
+
+
+async def test_gopy_can_dong_y_va_luu_noi_dung(sf):
+    await add_user(sf, 8, consent=False)
+    await add_user(sf, 7)
+    sent = await talk(sf, (8, "/gopy hay"), (7, "/gopy"), (7, "/gopy Dòng 1\nDòng 2"))
+    assert [t for _, t in sent] == [
+        texts.NEED_CONSENT,
+        sent[1][1],  # câu hướng dẫn cách dùng (tests/unit/test_bot_logic.py)
+        texts.FEEDBACK_OK,
+    ]
+    assert "Gõ góp ý ngay sau lệnh" in sent[1][1]
+    rows = await feedback_rows(sf)
+    assert [(r.telegram_user_id, r.text) for r in rows] == [(7, "Dòng 1\nDòng 2")]
+    assert rows[0].forwarded_at is None
+
+
+async def test_gopy_gioi_han_moi_24_gio(sf):
+    await add_user(sf, 7)
+    async with sf() as s:  # 1 góp ý 25 giờ trước: ngoài cửa sổ, không tính
+        s.add(BotFeedback(telegram_user_id=7, text="cũ",
+                          created_at=utc_now() - timedelta(hours=25)))  # fmt: skip
+        await s.commit()
+    msgs = [(7, f"/gopy số {i}") for i in range(FEEDBACK_MAX_PER_DAY + 1)]
+    sent = await talk(sf, *msgs)
+    assert [t for _, t in sent] == [texts.FEEDBACK_OK] * FEEDBACK_MAX_PER_DAY + [
+        texts.FEEDBACK_LIMIT
+    ]
+    assert len(await feedback_rows(sf)) == 1 + FEEDBACK_MAX_PER_DAY
+
+
+async def test_chuyen_gop_y_sang_chat_canh_bao_mot_lan_khong_kem_user_id(sf):
+    await add_user(sf, 777001)
+    await talk(sf, (777001, "/gopy Bot trả lời chậm"))
+    await loop(sf, FakeTelegram(), cycles=1)  # vòng đầu: đặt mốc + chuyển góp ý
+    fb = (await feedback_rows(sf))[0]
+    assert fb.forwarded_at == NOW
+    fake = FakeTelegram()
+    await loop(sf, fake, cycles=1, now=NOW + timedelta(minutes=1))
+    assert fake.sent() == []  # không gửi lại
+
+
+async def test_chat_canh_bao_loi_thi_giu_gop_y_vong_sau_gui_lai(sf):
+    await add_user(sf, 777001)
+    await talk(sf, (777001, "/gopy một"), (777001, "/gopy hai"))
+    broken = FakeTelegram()
+    broken.broken_chats.add(ALERT_CHAT)
+    await loop(sf, broken, cycles=1)
+    assert [r.forwarded_at for r in await feedback_rows(sf)] == [None, None]
+    hb = await heartbeat(sf)
+    assert hb.failed_sends == 1 and hb.last_failed_at == NOW  # dag_monitor thấy
+    fake = FakeTelegram()
+    later = NOW + timedelta(minutes=1)
+    await loop(sf, fake, cycles=1, now=later)
+    texts_sent = [t for c, t in fake.sent() if c == ALERT_CHAT]
+    ids = [r.id for r in await feedback_rows(sf)]
+    assert len(texts_sent) == 2
+    assert f"#{ids[0]}" in texts_sent[0] and texts_sent[0].endswith("\n\nmột")
+    assert all("777001" not in t for t in texts_sent)  # điều 7: không kèm user id
+    assert [r.forwarded_at for r in await feedback_rows(sf)] == [later, later]
+
+
+async def command_rows(sf):
+    async with sf() as s:
+        return (
+            (await s.execute(select(BotCommandLog).order_by(BotCommandLog.id)))
+            .scalars()
+            .all()
+        )
+
+
+async def test_dem_lenh_luu_ten_lenh_va_ma_bam_khong_luu_noi_dung(sf):
+    await add_user(sf, 7)
+    await talk(
+        sf,
+        (7, "/start"),
+        (7, "/tinhieu btc"),
+        (7, "/gopy nội dung riêng"),
+        (7, "/matkhau 123456"),
+        (7, "chào bot"),
+    )
+    rows = await command_rows(sf)
+    assert [r.command for r in rows] == ["start", "tinhieu", "gopy", "khac", "khac"]
+    want = usage_user_hash(SETTINGS.usage_hash_key, 7)
+    assert {r.user_hash for r in rows} == {want}
+    assert all(r.created_at is not None for r in rows)
+
+
+async def test_dem_duoc_so_nguoi_hoat_dong_va_xoa_theo_yeu_cau(sf):
+    await talk(sf, (7, "/ketqua"), (8, "/ketqua"), (7, "/cachhoatdong"))
+    async with sf() as s:
+        n = (
+            await s.execute(select(func.count(distinct(BotCommandLog.user_hash))))
+        ).scalar_one()
+    assert n == 2
+    assert all(
+        "7" != r.user_hash and "8" != r.user_hash for r in await command_rows(sf)
+    )
+    # điều 8: xóa lượt dùng của người 7 bằng mã tính lại từ id + khóa
+    async with sf() as s:
+        await s.execute(
+            delete(BotCommandLog).where(
+                BotCommandLog.user_hash == usage_user_hash(SETTINGS.usage_hash_key, 7)
+            )
+        )
+        await s.commit()
+    rows = await command_rows(sf)
+    assert [r.user_hash for r in rows] == [usage_user_hash(SETTINGS.usage_hash_key, 8)]
+
+
+async def test_xoa_nguoi_dung_xoa_luon_gop_y(sf):
+    await add_user(sf, 7)
+    await talk(sf, (7, "/gopy xin xóa dữ liệu"))
+    async with sf() as s:
+        await s.execute(delete(BotUser).where(BotUser.telegram_user_id == 7))
+        await s.commit()
+    assert await feedback_rows(sf) == []

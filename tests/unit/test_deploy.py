@@ -60,7 +60,7 @@ def _good() -> dict:
 def test_bien_bat_buoc_lay_tu_compose_prod():
     assert {"POSTGRES_PASSWORD", "APP_DB_PASSWORD", "TELEGRAM_BOT_TOKEN"} <= REQUIRED
     assert set(ssm_env.OPS_VARS) <= REQUIRED
-    assert len(REQUIRED) == 17
+    assert len(REQUIRED) == 18  # +BOT_USAGE_HASH_KEY (2026-11-21, băm user id)
 
 
 def _runner(params):
@@ -82,7 +82,7 @@ def test_ghi_env_quyen_600_nhay_don_khong_in_gia_tri(tmp_path, capsys):
     text = out.read_text()
     assert "HEARTBEAT_URL='https://hc-ping.com/abc$def'\n" in text  # $ giữ nguyên
     printed = capsys.readouterr().out
-    assert "17 biến" in printed
+    assert "18 biến" in printed
     assert not any(v in printed for v in values.values())
 
 

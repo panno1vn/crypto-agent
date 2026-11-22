@@ -390,6 +390,53 @@ class BotUser(Base):
     updated_at = Column(DateTime, nullable=False)
 
 
+class BotFeedback(Base):
+    """
+    Góp ý người dùng gửi bằng /gopy (B, Pan chọn 2026-11-21). Bot ghi dòng
+    TRƯỚC, vòng đẩy tin chuyển sang bot cảnh báo SAU (forwarded_at) → bot cảnh
+    báo lỗi thì góp ý không mất, vòng sau gửi lại. Tin chuyển cho Pan chỉ có
+    id góp ý + nội dung, KHÔNG có telegram_user_id.
+
+    ON DELETE CASCADE: người dùng xin xóa dữ liệu (điều 8) → DELETE dòng
+    bot_users là xóa luôn góp ý của họ, không sót bảng phụ.
+    """
+
+    __tablename__ = "bot_feedback"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    telegram_user_id = Column(
+        BigInteger,
+        ForeignKey("bot_users.telegram_user_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    text = Column(Text, nullable=False)
+    created_at = Column(DateTime, nullable=False)  # naive UTC
+    forwarded_at = Column(DateTime, nullable=True)  # NULL = chưa chuyển cho Pan
+
+
+class BotCommandLog(Base):
+    """
+    Đếm lượt dùng lệnh (D, Pan chọn 2026-11-21): tên lệnh + thời điểm + mã
+    người dùng ĐÃ BĂM (HMAC-SHA256 với khóa bí mật BOT_USAGE_HASH_KEY, Pan
+    duyệt 2026-11-21) — không nội dung. Đếm được số người hoạt động
+    (COUNT DISTINCT user_hash) mà người đọc bảng không thấy telegram_user_id.
+
+    Vì sao HMAC chứ không sha256 trần: id Telegram chỉ ~10 chữ số → thử hết
+    10^10 giá trị trong vài phút là đảo ngược được sha256(id). Có khóa thì
+    không thử được nếu không có khóa. Đây là BÍ DANH HÓA (pseudonymization),
+    không phải ẩn danh: ai có khóa + id vẫn nối được — dùng đúng điều đó để
+    xóa theo yêu cầu (bot.logic.usage_user_hash).
+    """
+
+    __tablename__ = "bot_command_log"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    command = Column(String(20), nullable=False)
+    user_hash = Column(String(64), nullable=False, index=True)
+    created_at = Column(DateTime, nullable=False)  # naive UTC
+
+
 class BotPushCursor(Base):
     """
     Mốc đẩy tin của bot (MVP_DESIGN §3.6): id advisories lớn nhất đã xử lý.

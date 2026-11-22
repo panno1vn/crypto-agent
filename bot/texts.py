@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import hashlib
 
+from bot.config import FEEDBACK_MAX_PER_DAY, MAX_BETA_USERS
+
 INTRO = (
     "Xin chào! Đây là bot thử nghiệm (closed beta, miễn phí) của dự án "
     "crypto-agent: mỗi giờ hệ thống tính tín hiệu cho 5 coin (BTC, ETH, SOL, "
@@ -19,10 +21,10 @@ INTRO = (
 )
 
 DISCLAIMER = (
-    "ĐIỀU KHOẢN SỬ DỤNG (phiên bản 2026-10-27)\n"
-    "1. Đây là dự án học tập cá nhân của Pan, đang thử nghiệm kín, miễn "
-    "phí. KHÔNG phải dịch vụ tư vấn đầu tư. Mọi nội dung bot gửi KHÔNG phải "
-    "lời khuyên đầu tư, mua hay bán.\n"
+    "ĐIỀU KHOẢN SỬ DỤNG (phiên bản 2026-11-21)\n"
+    "1. Đây là dự án học tập cá nhân của Pan, đang thử nghiệm giới hạn "
+    "(tối đa 50 người), miễn phí. KHÔNG phải dịch vụ tư vấn đầu tư. Mọi nội "
+    "dung bot gửi KHÔNG phải lời khuyên đầu tư, mua hay bán.\n"
     "2. Bot không giữ tiền, không giao dịch thay bạn, không bao giờ hỏi mật "
     "khẩu, khóa API, cụm từ khôi phục (seed phrase) hay ví của bạn. Ai nhân "
     "danh bot hỏi những thứ đó là lừa đảo.\n"
@@ -37,12 +39,19 @@ DISCLAIMER = (
     "theo dõi lệnh đang mở của bạn.\n"
     "6. Tiền mã hóa biến động rất mạnh, bạn có thể mất toàn bộ số tiền đã bỏ "
     "vào. Bạn tự chịu trách nhiệm với mọi quyết định của mình.\n"
-    "7. Bot lưu: mã người dùng Telegram, thời điểm bạn đồng ý, mã nhận dạng "
-    "bản điều khoản bạn đã đồng ý, và trạng thái theo dõi. Bot không lưu nội "
-    "dung tin nhắn của bạn. Nhật ký lỗi kỹ thuật có thể ghi mã người dùng "
-    "khi gửi tin cho bạn bị lỗi. Dữ liệu không được chia sẻ hay bán cho ai.\n"
-    "8. Ngừng nhận tin: gõ /theodoi để tắt. Xóa dữ liệu: nhắn @PanprovipPtit, "
-    "dữ liệu được xóa trong vòng 7 ngày.\n"
+    "7. Bot lưu: mã người dùng Telegram, thời điểm bạn bắt đầu dùng bot và "
+    "lần cập nhật gần nhất, thời điểm bạn đồng ý, mã nhận dạng bản điều khoản "
+    "bạn đã đồng ý, trạng thái theo dõi, và nội dung góp ý bạn gửi bằng /gopy "
+    "(kèm thời điểm gửi; góp ý được chuyển cho Pan đọc, không kèm mã người "
+    "dùng). Mỗi lần bạn dùng lệnh, bot ghi tên lệnh, thời điểm và một mã băm "
+    "một chiều từ mã người dùng của bạn (để đếm số người dùng; không suy "
+    "ngược ra mã Telegram nếu không có khóa bí mật của hệ thống). Ngoài góp "
+    "ý, bot không lưu nội dung tin nhắn của bạn. Nhật "
+    "ký lỗi kỹ thuật có thể ghi mã người dùng khi gửi tin cho bạn bị lỗi. Dữ "
+    "liệu không được chia sẻ hay bán cho ai.\n"
+    "8. Ngừng nhận tin: gõ /theodoi để tắt. Xóa dữ liệu (kể cả góp ý và lượt "
+    "dùng lệnh): nhắn "
+    "@PanprovipPtit, dữ liệu được xóa trong vòng 7 ngày.\n"
     "9. Điều khoản có thể thay đổi. Khi đổi, bạn cần đọc và đồng ý lại "
     "(/start rồi /dongy) mới nhận tiếp tín hiệu.\n"
     "10. Bạn xác nhận đã đủ 18 tuổi.\n\n"
@@ -70,7 +79,7 @@ HOW_IT_WORKS = (
     "chạm cắt lỗ, hay hết hạn. Nếu cùng một nến chạm cả hai, tính là cắt lỗ. "
     "Kết quả (kể cả lỗ) xem bằng /ketqua.\n"
     "• Điểm tin cậy là điểm 0-1 của thuật toán, KHÔNG phải xác suất thắng.\n\n"
-    "Lệnh: /tinhieu [coin] · /theodoi · /ketqua · /cachhoatdong"
+    "Lệnh: /tinhieu [coin] · /theodoi · /ketqua · /cachhoatdong · /gopy <nội dung>"
 )
 
 NEED_START = "Bạn chưa đọc điều khoản. Gõ /start để đọc trước, rồi /dongy."
@@ -87,3 +96,12 @@ SUBSCRIBED_ON = (
     "nữa để tắt."
 )
 SUBSCRIBED_OFF = "Đã TẮT nhận tin. Gõ /theodoi để bật lại."
+BETA_FULL = (
+    f"Bản thử nghiệm đã đủ {MAX_BETA_USERS} người nên chưa nhận thêm. Bạn vẫn xem được kết "
+    "quả thật của hệ thống bằng /ketqua và cách hoạt động bằng /cachhoatdong."
+)
+FEEDBACK_OK = "Đã nhận góp ý, Pan sẽ đọc. Cảm ơn bạn!"
+FEEDBACK_LIMIT = (
+    f"Bạn đã gửi đủ {FEEDBACK_MAX_PER_DAY} góp ý trong 24 giờ qua. "
+    "Bạn gửi tiếp sau nhé."
+)

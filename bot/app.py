@@ -11,6 +11,13 @@ thì không trả tín hiệu. /ketqua và /cachhoatdong công khai (Pan chốt
 2026-10-27: kết quả — kể cả lỗ — ai cũng xem được TRƯỚC khi quyết định đồng ý,
 không phải nộp đồng ý mới thấy). Chỉ hiển thị sổ của BOT_STRATEGY_VERSION.
 
+Cơ chế người dùng (Pan chọn A+B+D 2026-11-21):
+- A: /dongy từ chối người MỚI khi đã có MAX_BETA_USERS người từng đồng ý.
+- B: /gopy <nội dung> (cần đồng ý điều khoản — điều 7 nêu việc lưu góp ý)
+  → bot_feedback; vòng đẩy tin chuyển sang bot cảnh báo (bot/push.py).
+- D: mọi tin nhắn → bot_command_log(tên lệnh, HMAC user id, thời điểm) ở
+  handler nhóm -1, chạy TRƯỚC handler lệnh.
+
 Chạy: python -m bot   (env bắt buộc: xem bot/config.py)
 """
 
@@ -21,8 +28,8 @@ import signal
 from typing import Any, Optional
 
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from telegram import Update
-from telegram.error import Forbidden
+from telegram import Bot, Update
+from telegram.error import Forbidden, InvalidToken
 from telegram.ext import (
     Application,
     ApplicationBuilder,
@@ -33,16 +40,36 @@ from telegram.ext import (
 )
 
 from bot import db, texts
-from bot.config import BOT_COINS, BotSettings, load_settings
+from bot.config import (
+    BOT_COINS,
+    FEEDBACK_MAX_CHARS,
+    FEEDBACK_MAX_PER_DAY,
+    FEEDBACK_WINDOW,
+    MAX_BETA_USERS,
+    BotConfigError,
+    BotSettings,
+    load_settings,
+)
 from bot.format import compute_stats, format_results, format_signal, format_summary
-from bot.logic import CoinArgError, has_consent, parse_coin_arg
+from bot.logic import (
+    KNOWN_COMMANDS,
+    CoinArgError,
+    FeedbackError,
+    command_name,
+    has_consent,
+    may_consent,
+    parse_coin_arg,
+    parse_feedback,
+    usage_user_hash,
+)
 from bot.push import UserBlocked, push_loop, utc_now
 from data_pipeline.logger import get_logger
 
 logger = get_logger(__name__)
 
 COMMANDS_HINT = (
-    "Lệnh: /start · /dongy · /tinhieu [coin] · /theodoi · /ketqua · /cachhoatdong"
+    "Lệnh: /start · /dongy · /tinhieu [coin] · /theodoi · /ketqua · "
+    "/cachhoatdong · /gopy <nội dung>"
 )
 ERROR_REPLY = "Có lỗi khi xử lý lệnh, đã ghi log. Bạn thử lại sau ít phút nhé."
 
@@ -73,12 +100,21 @@ class BotHandlers:
         await self._reply(update, texts.INTRO + "\n\n" + texts.DISCLAIMER)
 
     async def dongy(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        uid = update.effective_user.id
         async with self.sf() as s:
-            ok = await db.record_consent(
-                s, update.effective_user.id, self.consent_sha, utc_now()
-            )
+            await db.lock_consent(s)  # đếm + ghi nguyên tử (giới hạn A)
+            user = await db.get_user(s, uid)
+            if user is None:
+                reply = texts.NEED_START  # chưa /start → chưa được xem điều khoản
+            elif not may_consent(user, await db.count_consented(s), MAX_BETA_USERS):
+                reply = texts.BETA_FULL
+            else:
+                await db.record_consent(s, uid, self.consent_sha, utc_now())
+                reply = texts.CONSENT_OK
             await s.commit()
-        await self._reply(update, texts.CONSENT_OK if ok else texts.NEED_START)
+        if reply is texts.BETA_FULL:
+            logger.warning(f"[BOT] /dongy bị từ chối: đã đủ {MAX_BETA_USERS} người")
+        await self._reply(update, reply)
 
     async def tinhieu(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self._consented(update):
@@ -126,6 +162,45 @@ class BotHandlers:
     async def cachhoatdong(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         await self._reply(update, texts.HOW_IT_WORKS)
 
+    async def gopy(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not await self._consented(update):
+            return
+        try:
+            body = parse_feedback(update.effective_message.text, FEEDBACK_MAX_CHARS)
+        except FeedbackError as e:
+            await self._reply(update, str(e))
+            return
+        uid, now = update.effective_user.id, utc_now()
+        async with self.sf() as s:
+            recent = await db.count_feedback_since(s, uid, now - FEEDBACK_WINDOW)
+            if recent >= FEEDBACK_MAX_PER_DAY:
+                reply = texts.FEEDBACK_LIMIT
+            else:
+                await db.add_feedback(s, uid, body, now)
+                reply = texts.FEEDBACK_OK
+            await s.commit()
+        await self._reply(update, reply)
+
+    async def count_usage(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """
+        D — nhóm -1, chạy trước mọi lệnh. Lỗi ghi (DB chết) → log ERROR có
+        traceback rồi cho lệnh chạy tiếp: số đếm là số đo phụ, không được làm
+        hỏng lệnh không cần DB (/cachhoatdong). Không raise ở đây vì PTB sẽ
+        dừng cả update, người dùng không nhận được gì.
+        """
+        if update.effective_message is None or update.effective_user is None:
+            return  # không có người gửi (vd bài đăng kênh) → không phải lượt dùng
+        name = command_name(update.effective_message.text)
+        user_hash = usage_user_hash(
+            self.settings.usage_hash_key, update.effective_user.id
+        )
+        try:
+            async with self.sf() as s:
+                await db.log_command(s, name, user_hash, utc_now())
+                await s.commit()
+        except Exception:
+            logger.exception(f"[BOT] không ghi được lượt dùng lệnh {name!r}")
+
     async def other(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         await self._reply(update, COMMANDS_HINT)
 
@@ -147,7 +222,8 @@ def build_application(
         builder = builder.get_updates_request(updates_request)
     app = builder.build()
     h = BotHandlers(settings, session_factory)
-    for name in ("start", "dongy", "tinhieu", "theodoi", "ketqua", "cachhoatdong"):
+    app.add_handler(MessageHandler(filters.ALL, h.count_usage), group=-1)
+    for name in KNOWN_COMMANDS:
         app.add_handler(CommandHandler(name, getattr(h, name)))
     app.add_handler(MessageHandler(filters.ALL, h.other))
     app.add_error_handler(h.on_error)
@@ -164,6 +240,32 @@ def make_sender(app: Application):
     return send
 
 
+def make_alert_bot(settings: BotSettings, *, request=None) -> Bot:
+    """Bot cảnh báo: chỉ GỬI (không long-poll) → dùng chung token với Airflow."""
+    if request is None:
+        return Bot(settings.alert_token)
+    return Bot(settings.alert_token, request=request, get_updates_request=request)
+
+
+def make_forwarder(alert_bot: Bot, chat_id: int):
+    async def forward(text: str) -> None:
+        await alert_bot.send_message(chat_id=chat_id, text=text)
+
+    return forward
+
+
+async def initialize_or_raise(obj, token_env: str) -> None:
+    """
+    initialize() gọi getMe. Token sai → PTB raise InvalidToken với message
+    chứa NGUYÊN token → traceback vào docker logs (luật: không in secret).
+    Đổi thành lỗi chỉ nêu tên biến, cắt chuỗi nguyên nhân (from None).
+    """
+    try:
+        await obj.initialize()
+    except InvalidToken:
+        raise BotConfigError(f"{token_env} bị Telegram từ chối (token sai)") from None
+
+
 async def run(settings: BotSettings) -> None:
     engine = create_async_engine(settings.db_dsn, pool_pre_ping=True)
     sf = async_sessionmaker(engine, expire_on_commit=False)
@@ -171,11 +273,15 @@ async def run(settings: BotSettings) -> None:
         async with sf() as s:
             await db.check_schema(s)
         app = build_application(settings, sf)
+        alert_bot = make_alert_bot(settings)
+        # Token cảnh báo sai → dừng NGAY lúc khởi động, không đợi góp ý đầu tiên.
+        await initialize_or_raise(alert_bot, "ALERT_BOT_TOKEN")
+        await initialize_or_raise(app, "TELEGRAM_BOT_TOKEN")
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(sig, stop.set)
-        async with app:  # initialize() gọi getMe: token sai → raise ngay
+        async with alert_bot, app:  # đã initialize ở trên; thoát → shutdown
             logger.info(
                 f"[BOT] @{app.bot.username} chạy, sổ {settings.strategy_version}"
             )
@@ -187,6 +293,7 @@ async def run(settings: BotSettings) -> None:
                     make_sender(app),
                     strategy_version=settings.strategy_version,
                     consent_sha256=texts.disclaimer_sha256(),
+                    forward=make_forwarder(alert_bot, settings.alert_chat_id),
                     stop=stop,
                 )
             finally:

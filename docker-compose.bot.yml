@@ -7,7 +7,9 @@
 # bot. Tách file → stack chính chạy như cũ; bật bot là chọn tường minh.
 #
 # Env bắt buộc (thiếu → compose dừng; bot/config.py cũng raise lần nữa):
-#   TELEGRAM_BOT_TOKEN, BOT_STRATEGY_VERSION (v1.0-dev trước 16/11), POSTGRES_*.
+#   TELEGRAM_BOT_TOKEN, BOT_STRATEGY_VERSION (v1.0-dev trước 16/11), POSTGRES_*,
+#   ALERT_BOT_TOKEN + ALERT_CHAT_ID (/gopy chuyển góp ý sang bot cảnh báo),
+#   BOT_USAGE_HASH_KEY (băm user id trong bot_command_log).
 # CHỈ MỘT tiến trình được long-poll một token: chạy bot ở local và AWS cùng
 # lúc → Telegram trả lỗi Conflict.
 services:
@@ -20,6 +22,11 @@ services:
     environment:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Thiếu TELEGRAM_BOT_TOKEN trong .env (token từ BotFather)}
       BOT_STRATEGY_VERSION: ${BOT_STRATEGY_VERSION:?Thiếu BOT_STRATEGY_VERSION trong .env (v1.0-dev trước 16/11)}
+      # /gopy chuyển góp ý sang bot cảnh báo (bot/config.py: bắt buộc)
+      ALERT_BOT_TOKEN: ${ALERT_BOT_TOKEN:?Thiếu ALERT_BOT_TOKEN trong .env (bot cảnh báo)}
+      ALERT_CHAT_ID: ${ALERT_CHAT_ID:?Thiếu ALERT_CHAT_ID trong .env}
+      # Khóa HMAC băm user id trong bot_command_log (bot/config.py: ≥ 32 ký tự)
+      BOT_USAGE_HASH_KEY: ${BOT_USAGE_HASH_KEY:?Thiếu BOT_USAGE_HASH_KEY trong .env (openssl rand -hex 32)}
       POSTGRES_USER: ${POSTGRES_USER:?Thiếu POSTGRES_USER trong .env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Thiếu POSTGRES_PASSWORD trong .env}
       POSTGRES_DB: ${POSTGRES_DB:?Thiếu POSTGRES_DB trong .env}
@@ -35,7 +42,12 @@ services:
     # nhất (DB chết) push_loop ghi 1 traceback / 60 s ≈ 10-20 MB/ngày (ước
     # lượng) → trần 30 MB giữ được ~1,5-2 ngày lúc đó. Log có thể chứa
     # telegram_user_id (bot/push.py khi gửi lỗi). Xóa theo yêu cầu (điều 8
-    # DISCLAIMER): DELETE dòng bot_users; `docker logs crypto_bot | grep -c <id>`
+    # DISCLAIMER): (1) lượt dùng lệnh — tính mã băm TRONG container bot (khóa
+    # chỉ có ở đó, lệnh không in khóa):
+    #   docker exec crypto_bot python -c "from bot.config import load_settings; from bot.logic import usage_user_hash; print(usage_user_hash(load_settings().usage_hash_key, <id>))"
+    # rồi DELETE FROM bot_command_log WHERE user_hash = '<mã>' (superuser);
+    # (2) DELETE dòng bot_users (góp ý bot_feedback xóa theo, ON DELETE CASCADE);
+    # (3) `docker logs crypto_bot | grep -c <id>`
     # > 0 thì `up -d --force-recreate bot` (xóa container = xóa log của nó).
     logging:
       driver: json-file

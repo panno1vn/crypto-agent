@@ -12,6 +12,9 @@ FULL = {
     "POSTGRES_HOST": "postgres",
     "POSTGRES_PORT": "5432",
     "POSTGRES_DB": "crypto_agent",
+    "ALERT_BOT_TOKEN": "456:alert",
+    "ALERT_CHAT_ID": "-1001234567890",
+    "BOT_USAGE_HASH_KEY": "s3crets3crets3crets3crets3crets3crets3crets3cret",
 }
 
 
@@ -51,3 +54,16 @@ def test_port_khong_phai_so():
 def test_repr_khong_lo_token_va_mat_khau():
     r = repr(load_settings(FULL))
     assert "123:abc" not in r and "p@ss" not in r and "p%40ss" not in r
+    assert "456:alert" not in r and "s3cret" not in r
+
+
+def test_khoa_bam_qua_ngan_thi_raise():
+    with pytest.raises(BotConfigError, match="BOT_USAGE_HASH_KEY.*openssl rand"):
+        load_settings({**FULL, "BOT_USAGE_HASH_KEY": "a" * 31})
+    assert load_settings({**FULL, "BOT_USAGE_HASH_KEY": "a" * 32})
+
+
+def test_chat_canh_bao_la_so_nguyen_co_the_am():
+    assert load_settings(FULL).alert_chat_id == -1001234567890
+    with pytest.raises(BotConfigError, match="ALERT_CHAT_ID"):
+        load_settings({**FULL, "ALERT_CHAT_ID": "@kenh_pan"})

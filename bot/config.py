@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Mapping
 from urllib.parse import quote
 
@@ -24,9 +25,29 @@ load_dotenv()
 # không import được agent/ ở đây.
 BOT_COINS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT")
 
+# Cơ chế người dùng (Pan chọn A+B+D 2026-11-21, D-2026-11-21c/d). Hằng trong
+# code, không phải env: đổi là quyết định sản phẩm, đi qua commit + test.
+# A — số người TỐI ĐA từng /dongy (tính mọi bản điều khoản: người cũ đồng ý
+#     lại bản mới không bị chặn bởi giới hạn).
+MAX_BETA_USERS = 50
+# B — /gopy: độ dài tối đa (tin chuyển cho Pan phải vừa 1 tin Telegram) và số
+#     góp ý / người / 24 giờ (chặn spam vào chat cảnh báo của Pan).
+FEEDBACK_MAX_CHARS = 1000
+FEEDBACK_MAX_PER_DAY = 5
+FEEDBACK_WINDOW = timedelta(hours=24)
+# openssl rand -hex 32 = 64 ký tự; 32 là sàn (khóa ngắn thì thử được).
+USAGE_HASH_KEY_MIN_LEN = 32
+
 REQUIRED_ENV = (
     "TELEGRAM_BOT_TOKEN",
     "BOT_STRATEGY_VERSION",
+    # /gopy chuyển góp ý sang bot cảnh báo (cùng bot với Airflow, chỉ GỬI —
+    # không long-poll nên dùng chung token không bị Conflict).
+    "ALERT_BOT_TOKEN",
+    "ALERT_CHAT_ID",
+    # Khóa HMAC băm user id trong bot_command_log (models.BotCommandLog). Giữ
+    # kín như mật khẩu; ĐỔI khóa = mọi người thành "người mới" trong số đếm.
+    "BOT_USAGE_HASH_KEY",
     "POSTGRES_USER",
     "POSTGRES_PASSWORD",
     "POSTGRES_HOST",
@@ -44,6 +65,9 @@ class BotSettings:
     token: str
     strategy_version: str
     db_dsn: str  # postgresql+asyncpg://...
+    alert_token: str
+    alert_chat_id: int
+    usage_hash_key: str
 
     def __repr__(self) -> str:  # không bao giờ in token / mật khẩu ra log
         return f"BotSettings(strategy_version={self.strategy_version!r})"
@@ -56,6 +80,15 @@ def load_settings(env: Mapping[str, str] = os.environ) -> BotSettings:
         raise BotConfigError(f"Thiếu env bắt buộc của bot: {', '.join(missing)}")
     if not values["POSTGRES_PORT"].isdigit():
         raise BotConfigError("POSTGRES_PORT phải là số")
+    if len(values["BOT_USAGE_HASH_KEY"]) < USAGE_HASH_KEY_MIN_LEN:
+        raise BotConfigError(
+            f"BOT_USAGE_HASH_KEY phải dài ≥ {USAGE_HASH_KEY_MIN_LEN} ký tự "
+            "(tạo bằng: openssl rand -hex 32)"
+        )
+    try:
+        alert_chat_id = int(values["ALERT_CHAT_ID"])  # chat nhóm có dấu "-"
+    except ValueError:
+        raise BotConfigError("ALERT_CHAT_ID phải là số nguyên") from None
     dsn = (
         "postgresql+asyncpg://"
         f"{quote(values['POSTGRES_USER'], safe='')}"
@@ -67,4 +100,7 @@ def load_settings(env: Mapping[str, str] = os.environ) -> BotSettings:
         token=values["TELEGRAM_BOT_TOKEN"],
         strategy_version=values["BOT_STRATEGY_VERSION"],
         db_dsn=dsn,
+        alert_token=values["ALERT_BOT_TOKEN"],
+        alert_chat_id=alert_chat_id,
+        usage_hash_key=values["BOT_USAGE_HASH_KEY"],
     )

@@ -3,7 +3,8 @@ bot/db.py
 
 Truy vấn của bot (SQLAlchemy 2.0 async — bot chạy container riêng, không bị
 pin 1.4 như Airflow). Bot chỉ ĐỌC signal_log / advisories / signal_outcomes;
-chỉ GHI bot_users, bot_push_cursor, bot_heartbeat (MVP_DESIGN §3.6: role bot_rw).
+chỉ GHI bot_users, bot_push_cursor, bot_heartbeat, bot_feedback, bot_command_log
+(MVP_DESIGN §3.6: role bot_rw).
 
 Hàm ở đây KHÔNG commit — người gọi commit (1 lệnh = 1 transaction).
 """
@@ -18,6 +19,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from data_pipeline.models import (
     Advisory,
+    BotCommandLog,
+    BotFeedback,
     BotHeartbeat,
     BotPushCursor,
     BotUser,
@@ -59,12 +62,75 @@ async def record_consent(
     return True
 
 
+# Khóa của pg_advisory_xact_lock cho /dongy (số bất kỳ, cố định, chỉ bot dùng).
+CONSENT_LOCK_KEY = 2026112101
+
+
+async def lock_consent(session) -> None:
+    """
+    Giữ tới hết transaction: đếm số người + ghi đồng ý thành MỘT bước nguyên
+    tử. Không có khóa, hai /dongy cùng lúc ở 49/50 đều thấy 49 → 51 người.
+    (PTB mặc định xử lý update tuần tự, nhưng giới hạn không được dựa vào
+    một mặc định của thư viện.)
+    """
+    await session.execute(select(func.pg_advisory_xact_lock(CONSENT_LOCK_KEY)))
+
+
+async def count_consented(session) -> int:
+    """Số người TỪNG /dongy (mọi bản điều khoản) — chỗ đã dùng của giới hạn A."""
+    return (
+        await session.execute(
+            select(func.count()).where(BotUser.consent_at.is_not(None))
+        )
+    ).scalar_one()
+
+
 async def set_subscribed(session, user_id: int, value: bool, now: datetime) -> None:
     user = await get_user(session, user_id)
     if user is None:
         raise LookupError(f"bot_users không có {user_id}")
     user.subscribed = value
     user.updated_at = now
+
+
+async def count_feedback_since(session, user_id: int, since: datetime) -> int:
+    return (
+        await session.execute(
+            select(func.count()).where(
+                BotFeedback.telegram_user_id == user_id,
+                BotFeedback.created_at >= since,
+            )
+        )
+    ).scalar_one()
+
+
+async def add_feedback(session, user_id: int, text_: str, now: datetime) -> int:
+    row = BotFeedback(telegram_user_id=user_id, text=text_, created_at=now)
+    session.add(row)
+    await session.flush()
+    return row.id
+
+
+async def pending_feedback(session, limit: int) -> list[BotFeedback]:
+    """Góp ý chưa chuyển cho Pan, cũ trước."""
+    res = await session.execute(
+        select(BotFeedback)
+        .where(BotFeedback.forwarded_at.is_(None))
+        .order_by(BotFeedback.id)
+        .limit(limit)
+    )
+    return list(res.scalars())
+
+
+async def mark_forwarded(session, feedback_id: int, now: datetime) -> None:
+    row = await session.get(BotFeedback, feedback_id)
+    if row is None:
+        raise LookupError(f"bot_feedback không có {feedback_id}")
+    row.forwarded_at = now
+
+
+async def log_command(session, command: str, user_hash: str, now: datetime) -> None:
+    session.add(BotCommandLog(command=command, user_hash=user_hash, created_at=now))
 
 
 async def latest_signal(
@@ -213,6 +279,8 @@ async def check_schema(session) -> None:
         "bot_users",
         "bot_push_cursor",
         "bot_heartbeat",
+        "bot_feedback",
+        "bot_command_log",
         "signal_log",
         "advisories",
         "signal_outcomes",
