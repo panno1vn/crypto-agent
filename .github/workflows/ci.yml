@@ -1,0 +1,83 @@
+# CI — chạy mỗi lần push lên main và mỗi pull request.
+#
+# Thiết kế theo số đo 2026-11-23 (mô phỏng trên worktree sạch, không .env):
+#   - unit: 822 test, ~40 s, KHÔNG cần .env / mạng / tải model (DSN chỉ tính lúc gọi).
+#   - integration: 132 test, ~1 m 46 s trên Postgres 15 TRỐNG (DSN ghép từ 5 biến
+#     POSTGRES_*, conftest.py chỉ đổi tên DB thành crypto_agent_test).
+#   - lint: pre-commit trên TOÀN repo; phiên bản black/isort/flake8 khớp
+#     requirements.txt (tests/unit/test_dev_tool_versions.py giữ điều đó).
+# Không có secret nào ở đây: Postgres là container dùng xong bỏ, mật khẩu "ci".
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Cache môi trường pre-commit
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
+      - name: pre-commit (black, isort, flake8, gitleaks)
+        run: |
+          pip install pre-commit==4.6.0
+          pre-commit run --all-files --show-diff-on-failure
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: crypto_agent_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d crypto_agent_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      # 5 biến bắt buộc của rag.config.get_db_dsn(); conftest thay tên DB bằng
+      # crypto_agent_test (đã tạo bởi service ở trên).
+      POSTGRES_USER: ci
+      POSTGRES_PASSWORD: ci
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: crypto_agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Cài phụ thuộc (torch CPU qua --extra-index-url trong requirements.txt)
+        run: |
+          pip install -r requirements.txt
+          pip check
+      - name: Unit test
+        run: pytest tests/unit -q -p no:cacheprovider
+      - name: Integration test (Postgres thật)
+        run: pytest tests/integration -q -p no:cacheprovider
