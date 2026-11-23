@@ -4,6 +4,9 @@
 #   - unit: 822 test, ~40 s, KHÔNG cần .env / mạng / tải model (DSN chỉ tính lúc gọi).
 #   - integration: 132 test, ~1 m 46 s trên Postgres 15 TRỐNG (DSN ghép từ 5 biến
 #     POSTGRES_*, conftest.py chỉ đổi tên DB thành crypto_agent_test).
+#   - Lượt đầu ĐỎ: tests/integration/test_deploy_scripts.py dựa stack Docker dev
+#     (container crypto_postgres, image crypto-agent-airflow) — mô phỏng chạy trên
+#     laptop nên không lộ. Đã tách: image prod ghim digest + marker local_image.
 #   - lint: pre-commit trên TOÀN repo; phiên bản black/isort/flake8 khớp
 #     requirements.txt (tests/unit/test_dev_tool_versions.py giữ điều đó).
 # Không có secret nào ở đây: Postgres là container dùng xong bỏ, mật khẩu "ci".
@@ -79,5 +82,7 @@ jobs:
           pip check
       - name: Unit test
         run: pytest tests/unit -q -p no:cacheprovider
-      - name: Integration test (Postgres thật)
-        run: pytest tests/integration -q -p no:cacheprovider
+      - name: Integration test (Postgres thật + Docker của runner)
+        # -m "not local_image": bỏ TƯỜNG MINH test cần image Airflow build ở local
+        # (pytest.ini). Test deploy dùng image Postgres ghim digest của prod.
+        run: pytest tests/integration -q -p no:cacheprovider -m "not local_image" -rs

@@ -2,11 +2,14 @@
 tests/integration/test_deploy_scripts.py
 
 Script vận hành (deploy/*.sh) chạy THẬT với Docker local:
-- backup_db.sh trên Postgres tạm (cùng image digest với crypto_postgres): đếm →
+- backup_db.sh trên Postgres tạm (image GHIM DIGEST của docker-compose.prod.yml): đếm →
   pg_dump → thử khôi phục → "S3" → heartbeat; lỗi thì ping /fail;
 - verify_dump.sh bắt bản dump thiếu dòng / sai sha256;
-- record_resources.sh + summarize_resources trên stack dev đang chạy;
-- clean_logs.sh trong container từ image Airflow thật (GNU find, uid 50000).
+- record_resources.sh + summarize_resources (test tự bật 1 container để đo);
+- clean_logs.sh trong container từ image Airflow thật (GNU find, uid 50000) —
+  cần image build ở local → marker `local_image`, CI bỏ qua TƯỜNG MINH.
+2026-11-23 (CI): trước đây fixture lấy image từ container `crypto_postgres` và
+test tài nguyên cần stack dev ĐANG CHẠY → xanh ở laptop, đỏ trên runner CI.
 `aws` và `curl` là stub ghi lại lệnh (biên network/credential — luật repo).
 """
 
@@ -17,10 +20,20 @@ import time
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).parents[2]
 DEPLOY = ROOT / "deploy"
 AIRFLOW_IMAGE = "crypto-agent-airflow:latest"
+
+
+def _prod_pg_image() -> str:
+    """Image Postgres của prod (ghim digest index đa kiến trúc → pull được trên amd64)."""
+    compose = yaml.safe_load((ROOT / "docker-compose.prod.yml").read_text())
+    image = compose["services"]["postgres"]["image"]
+    assert "@sha256:" in image, f"image Postgres prod phải ghim digest: {image}"
+    return image
+
 
 FAKE_AWS = """#!/usr/bin/env bash
 echo "$*" >>"$FAKE_S3/calls.log"
@@ -80,9 +93,7 @@ INSERT INTO ohlcv (close) SELECT g FROM generate_series(1, 1000) g;
 
 @pytest.fixture
 def pg():
-    image = _sh(
-        "docker", "inspect", "-f", "{{.Config.Image}}", "crypto_postgres"
-    ).stdout.strip()
+    image = _prod_pg_image()
     name = f"crypto_bktest_pg_{os.getpid()}"
     _sh("docker", "rm", "-f", name, check=False)
     _sh(
@@ -169,17 +180,26 @@ def test_backup_loi_thi_ping_fail_va_khong_day_s3(env):
 
 
 def test_ghi_tai_nguyen_roi_tong_hop(env):
-    r = _sh(str(DEPLOY / "record_resources.sh"), check=False, env=env)
+    # Tự bật 1 container để có dòng số liệu container — không dựa stack dev.
+    name = f"crypto_restest_{os.getpid()}"
+    _sh("docker", "rm", "-f", name, check=False)
+    _sh("docker", "run", "-d", "--rm", "--name", name, "--network", "none",
+        "--entrypoint", "sleep", _prod_pg_image(), "120")  # fmt: skip
+    try:
+        r = _sh(str(DEPLOY / "record_resources.sh"), check=False, env=env)
+    finally:
+        _sh("docker", "rm", "-f", name, check=False)
     assert r.returncode == 0, r.stderr
     csvs = list((Path(env["OPS_DIR"]) / "resources").glob("*.csv"))
     rows = csvs[0].read_text().splitlines()
     assert rows[0] == "ts_utc,entity,metric,value"
     assert any(",host,mem_avail_mb," in x for x in rows)
-    assert any(",crypto_postgres,mem_mb," in x for x in rows)  # stack dev đang chạy
+    assert any(f",{name},mem_mb," in x for x in rows)
     r = _sh("python3", "-m", "deploy.summarize_resources", str(csvs[0]), cwd=ROOT)
     assert "KẾT LUẬN RAM:" in r.stdout
 
 
+@pytest.mark.local_image
 def test_clean_logs_xoa_file_cu_giu_file_moi(env):
     name = f"crypto_logtest_{os.getpid()}"
     _sh("docker", "rm", "-f", name, check=False)
