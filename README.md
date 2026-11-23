@@ -1,0 +1,174 @@
+# crypto-agent
+
+**A crypto market-intelligence system that runs 24/7 for real users and publishes a tamper-evident record of every signal it makes — including the losing ones.**
+
+It ingests Vietnamese and English Telegram channels plus Binance OHLCV, scores sentiment with a fine-tuned PhoBERT and FinBERT, retrieves related news with a multilingual RAG pipeline, combines everything with multi-timeframe technical analysis into hourly signals for 5 coins, explains each signal in Vietnamese with an LLM (Amazon Bedrock), and delivers it through a Telegram bot. Every signal goes into an append-only ledger whose daily hash chain is pushed to a public GitHub repository.
+
+> 🇻🇳 Tóm tắt tiếng Việt ở [cuối trang](#tóm-tắt-tiếng-việt).
+
+| | |
+|---|---|
+| **Status** | Running on AWS (EC2 `t4g.large`, Singapore) since 2026-11-21 in pre-launch mode (`v1.0-dev`). Forward-test record **`v1.0` runs 2026-12-01 → 2027-02-28**. |
+| **Public ledger** | [panno1vn/crypto-agent-ledger](https://github.com/panno1vn/crypto-agent-ledger) — daily, hash-chained, anyone can re-verify |
+| **Bot** | [@crypto_agent_tinhieu_bot](https://t.me/crypto_agent_tinhieu_bot) — closed beta, free, max 50 users, Vietnamese |
+| **Scope** | Signals + explanations only. No fees, no custody, no trading on behalf of users. **Not financial advice.** |
+
+---
+
+## Why this project
+
+Most trading-bot portfolios show a backtest. Backtests are easy to overfit and impossible to audit. This project instead commits, in advance, to a **forward test with a public, verifiable record**: the strategy is frozen at `v1.0` on 2026-12-01, every hourly signal is written to an append-only table, and a hash of each day is published before anyone can know how the signals turned out. Changing the strategy means a new version label, never an edit.
+
+The engineering goal is a system that a real user can rely on at 3 a.m.: it fails loudly, it is monitored from outside, its backups are restore-tested every night, and every incident has a written post-mortem.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Sources
+    TG[Telegram<br/>19 channels vi/en]
+    BN[Binance OHLCV<br/>5 coins x 4 TF]
+  end
+  subgraph Airflow["Airflow (Docker, EC2)"]
+    ING[ingest<br/>every 15 min / hourly]
+    SEN[sentiment<br/>PhoBERT / FinBERT]
+    EMB[embed<br/>multilingual mpnet]
+    ADV[advisory HH:35<br/>TA + sentiment + news<br/>→ signal → LLM explanation]
+    EVA[evaluator HH:50<br/>72 h outcome]
+    LED[ledger 00:30 UTC<br/>export + hash + git push]
+    MON[monitor every 15 min]
+  end
+  PG[(Postgres<br/>append-only ledger)]
+  CH[(ChromaDB)]
+  BR[Amazon Bedrock<br/>Nova Lite]
+  BOT[Telegram bot]
+  GH[(Public GitHub<br/>ledger repo)]
+  ALR[Alert bot +<br/>healthchecks.io]
+
+  TG --> ING --> PG
+  BN --> ING
+  PG --> SEN --> PG
+  PG --> EMB --> CH
+  PG --> ADV
+  CH --> ADV
+  ADV <--> BR
+  ADV --> PG
+  PG --> EVA --> PG
+  PG --> LED --> GH
+  PG --> BOT
+  MON --> ALR
+```
+
+**Signal logic (`v1.0`, frozen):**
+- Technical analysis: 20 indicators on 4 timeframes, weighted confluence vote `1d 0.40 / 4h 0.30 / 1h 0.20 / 15m 0.10`, computed only on **closed** candles.
+- Aggregator: `technical 0.85 / sentiment 0.15 / news 0.00`, confidence capped at 0.85; a trade is suggested only when confidence > 0.65. Stop-loss / take-profit from ATR (risk level MEDIUM).
+- LLM explanation: Bedrock Converse API, Amazon Nova Lite (`ap-southeast-1`). The LLM **never writes prices** — prices inside retrieved news are masked before the prompt, and code-based guardrails reject any output that mentions a price or contradicts the system's decision.
+- Evaluation: each signal is scored after 72 h on 15-minute candles (SL hit / TP hit / expired), plus 4 h / 24 h / 72 h forward returns for every signal.
+
+**Tech stack:** Python 3.11 · Apache Airflow 2.8 · PostgreSQL 15 (SQLAlchemy, Alembic) · ChromaDB · PyTorch / Hugging Face (`vinai/phobert-base-v2` fine-tuned, `ProsusAI/finbert`, `paraphrase-multilingual-mpnet-base-v2`, `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1`) · Amazon Bedrock · python-telegram-bot · Docker Compose · AWS EC2 (Graviton/arm64), SSM Parameter Store, S3 · MLflow · pytest.
+
+## Results so far (measured, with sources)
+
+Every number below points to an MLflow run, a committed document, or a database query. Numbers that failed their target are reported as failed.
+
+### Models and retrieval
+
+| Component | Result | Target | Source |
+|---|---|---|---|
+| PhoBERT sentiment, Vietnamese crypto text (3 classes) | **F1 macro 0.6385** | 0.70 — **missed** | MLflow `Crypto_Agent_PhoBERT_Sentiment_v3`; [docs/PHOBERT_KNOWN_LIMITATIONS.md](docs/PHOBERT_KNOWN_LIMITATIONS.md) |
+| Does Telegram sentiment predict price? (5 coins × lag 0 / 4 h / 24 h, Pearson + Spearman) | **No.** No test significant after Bonferroni (15 tests, α = 0.0033); all \|r\| < 0.1. BTC (n = 971) had power to detect \|r\| ≥ 0.12 | — | [docs/WEEK5.md §3.5](docs/WEEK5.md); MLflow `Crypto_Agent_Signal_Validation_No17` |
+| Reranker choice: multilingual `mmarco` vs English `ms-marco-MiniLM` on off-topic negative controls | mmarco < 0.14 on all controls; ms-marco scored one off-topic query 0.9959 | reject confident false positives | [docs/benchmark_reranker.json](docs/benchmark_reranker.json), [round 2](docs/benchmark_reranker_round2.json) |
+| LLM explanation, Nova Lite (20 fixed cases) | **RAGAS Faithfulness 0.912** (20/20 scored); guardrail rejections on first generation **0/20**; blind human review 20/20 passed | Faithfulness ≥ 0.70 | MLflow run `1a9650609f944f4abd61ec284a6d6d9a` (blind review); judge = local `qwen2.5:7b`, not GPT-4 |
+
+### Strategy (backtest, clean data)
+
+The ablation was re-run after finding two bugs: unclosed candles were being frozen into the database (1,218 candles disagreed with Binance), and the backtest could see the current day's 1d candle and the running 4h candle (**look-ahead**). Fixing them removed most of the previously reported profit.
+
+| Window (2026) | TA only | TA + sentiment | TA + sentiment + news | Buy & hold |
+|---|---|---|---|---|
+| 06-06 → 08-16 | −7.68 % | −7.60 % | −8.72 % | −1.06 % |
+| 06-06 → 10-07 | +9.30 % | +9.09 % | +11.13 % | **+42.79 %** |
+
+- Look-ahead had inflated returns by +7.7 and +18.9 percentage points.
+- Adding sentiment is **indistinguishable from TA-only**; the strategy **underperforms buy & hold** in both windows.
+- `v1.0` still ships with these weights, because the project's goal is an honest, verifiable forward record — not a tuned backtest. The forward results will be published as they come, positive or negative.
+
+Source: [docs/WEEK5.md §3.1](docs/WEEK5.md); MLflow `Crypto_Agent_Ablation_Day32` (run IDs listed there); baseline methodology in [docs/BACKTEST_BASELINE.md](docs/BACKTEST_BASELINE.md).
+
+### Forward test (live)
+
+Starts 2026-12-01. Weekly reports and the full 4-, 8- and 12-week results will be added here. Until then, the raw record is already public in the [ledger repository](https://github.com/panno1vn/crypto-agent-ledger) (pre-launch rows are labelled `v1.0-dev` and are excluded from results).
+
+## Engineering for reliability
+
+| Concern | How it is handled |
+|---|---|
+| Tamper-evidence | `signal_log`, `advisories`, `signal_outcomes`, `signal_corrections` are append-only (Postgres triggers). Each UTC day is exported to canonical JSON, hash-chained to the previous day, and pushed to a public repo with **fast-forward only** (the code never force-pushes; a foreign commit on the remote stops publication). |
+| Strategy freeze | Every parameter that affects a signal is hashed (`strategy_hash`); the signal DAG refuses to run if the loaded config does not match the hash pinned for its version label. |
+| Fail loudly | Required configuration is validated at startup (`agent.preflight_env`), including that external tools the code shells out to actually exist in the container. Missing values raise; no silent defaults. |
+| Least privilege | Separate Postgres roles for the app, the bot and Airflow's metadata. The EC2 role can only read its own SSM path, write (not read or delete) backups to S3, and invoke only the Bedrock model it uses. The ledger deploy key can write to the ledger repo only. |
+| Backups | Nightly `pg_dump`, **restored into a scratch container and verified** before upload to a versioned S3 bucket. |
+| Monitoring | 10 checks every 15 minutes — candle freshness and reconciliation with Binance, Telegram freshness, sentiment backlog, Chroma/Postgres sync, hourly signals written, LLM explanation errors, evaluator, daily ledger, bot heartbeat — with alerts to a Telegram bot; external dead-man's switch via healthchecks.io for both the monitor and the backup job. |
+| Reproducible deploys | Only tagged commits are deployed. `deploy/bootstrap.py` brings the stack up in a fixed order and stops at the first failed check. Secrets live in SSM Parameter Store and are rendered to `.env` with a strict match against what Compose requires. |
+| Capacity | Instance size chosen by measurement: over 49.8 h on `t4g.large`, minimum free RAM 4.9 GB of 7.8 GB, average CPU 8.4 %, no swap, no CPU steal. |
+| Privacy | The bot stores the minimum (see its terms). Command usage is counted with an HMAC of the user ID, not the ID itself. |
+
+The repository has **954 automated tests** (unit + integration against a real Postgres; ChromaDB tests use an in-memory client).
+
+## Known limitations
+
+- **The strategy has no demonstrated edge.** It underperforms buy & hold in backtests, with few trades per window; the sentiment weight is a product choice, not a measured improvement.
+- **Sentiment is weak:** PhoBERT F1 0.64 (target 0.70); it confuses positive *tone* with positive *price impact*. Telegram sentiment showed no predictive power for price, so it is used as context for the explanation rather than as a forecast.
+- **Retrieval evaluation is small and partly circular** (n = 10–18; ground truth derived from the same metadata used for filtering), so it validates the filter rather than semantic quality.
+- **LLM evaluation uses a local 7B judge** and 20 cases; scores are not comparable with papers that use GPT-4 as judge.
+- **Single instance, no high availability.** A host failure means restoring from the nightly backup.
+- Telegram ingestion depends on one user-account session; channels can disappear or change.
+- Only 5 coins (BTC, ETH, SOL, BNB, XRP) and an hourly cadence.
+
+## Running locally
+
+Requirements: Docker with Compose, Python 3.11.
+
+```bash
+cp .env.example .env              # fill in values; every required variable is checked at startup
+docker compose up -d --build      # Postgres, Airflow, ChromaDB, MLflow
+docker compose -f docker-compose.yml -f docker-compose.bot.yml up -d --build bot   # optional: Telegram bot
+
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+pytest                            # integration tests need the Postgres container
+```
+
+Production uses `docker-compose.prod.yml` on an arm64 EC2 host: secrets from SSM (`python3 -m deploy.ssm_env .env`), then `python3 -u -m deploy.bootstrap --env-file .env`.
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `data_pipeline/` | Telegram and Binance ingestion, DB models |
+| `nlp/` | PhoBERT / FinBERT sentiment |
+| `rag/` | Embedding, ChromaDB, reranking, news–technical confirmation |
+| `technical_analysis/` | Indicators and multi-timeframe confluence |
+| `agent/` | Signal aggregator, risk manager, advisory pipeline, guardrails, evaluator, ledger, monitoring, strategy registry |
+| `bot/` | Telegram bot |
+| `dags/` | Airflow DAGs |
+| `deploy/` | Bootstrap, SSM rendering, backups, resource measurement |
+| `migrations/` | Alembic migrations |
+| `docs/` | Weekly reports, backtest baseline, model limitations |
+
+## Contact
+
+Built and operated by Pan — yeuemnhieu3377@gmail.com · GitHub [panno1vn](https://github.com/panno1vn)
+
+---
+
+## Tóm tắt tiếng Việt
+
+**crypto-agent** là hệ thống phân tích thị trường crypto chạy 24/7 cho người dùng thật, và **công khai sổ ghi mọi tín hiệu**, kể cả tín hiệu thua.
+
+- **Làm gì:** thu tin từ 19 kênh Telegram (tiếng Việt và tiếng Anh) và nến Binance. Chấm sentiment bằng PhoBERT (tự fine-tune) và FinBERT. Tìm tin liên quan bằng RAG đa ngôn ngữ. Kết hợp với phân tích kỹ thuật đa khung thời gian để ra tín hiệu mỗi giờ cho 5 coin. Giải thích tín hiệu bằng tiếng Việt qua LLM (Amazon Bedrock), gửi cho người dùng qua bot Telegram.
+- **Điểm khác biệt:** chiến lược đóng băng ở `v1.0` từ 1/12/2026. Mọi tín hiệu được ghi vào bảng chỉ cho ghi thêm. Hash của từng ngày được đẩy lên [repo công khai](https://github.com/panno1vn/crypto-agent-ledger) trước khi biết kết quả. Ai cũng tự kiểm lại được. Ghi kết quả thật từ 1/12/2026 tới 28/2/2027.
+- **Kết quả trung thực:** PhoBERT F1 0,6385 (trượt mục tiêu 0,70). Sentiment Telegram không dự báo được giá. Backtest trên dữ liệu sạch (đã sửa lỗi nhìn trước tương lai) **thua buy & hold**. Giải thích của LLM đạt Faithfulness 0,912.
+- **Vận hành:** fail loudly (thiếu cấu hình là dừng ngay), phân quyền tối thiểu, sao lưu mỗi đêm có thử khôi phục, giám sát 15 phút một lần kèm cảnh báo Telegram và healthchecks, deploy theo tag, có 954 test tự động.
+- **Phạm vi:** closed beta miễn phí, tối đa 50 người, chỉ có tín hiệu và giải thích. Không thu phí, không giữ tiền, không giao dịch thay người dùng. **Không phải lời khuyên đầu tư.**
+- **Liên hệ:** yeuemnhieu3377@gmail.com
