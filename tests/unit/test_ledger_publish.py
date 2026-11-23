@@ -16,6 +16,7 @@ from agent.ledger_publish import (
     HASHES_FILE,
     LedgerPublishError,
     publish,
+    publish_config,
     publish_from_env,
     publish_mode,
     ssh_command,
@@ -189,3 +190,38 @@ def test_ssh_command_kiem_file_va_khong_tat_kiem_host(tmp_path):
     cmd = ssh_command(str(key), str(kh))
     assert "StrictHostKeyChecking=yes" in cmd and "IdentitiesOnly=yes" in cmd
     assert f"'{key}'" in cmd  # đường dẫn có dấu cách được quote
+
+
+def _git_env(tmp_path, ledger: Path, **extra) -> dict:
+    key, kh = tmp_path / "id_ed25519", tmp_path / "known_hosts"
+    key.write_text("x")
+    kh.write_text("x")
+    env = {"LEDGER_PUBLISH": "git", "LEDGER_DIR": str(ledger),
+           "LEDGER_SSH_KEY": str(key), "LEDGER_SSH_KNOWN_HOSTS": str(kh)}  # fmt: skip
+    env.update(extra)
+    return env
+
+
+def test_git_khong_co_lenh_git_thi_raise(repos, tmp_path):
+    """EC2 2026-11-23: image airflow có ssh, KHÔNG có git → phải đỏ ở preflight."""
+    _, ledger = repos
+    empty = tmp_path / "bin_rong"
+    empty.mkdir()
+    with pytest.raises(LedgerPublishError, match="không thấy lệnh: git, ssh"):
+        publish_config(_git_env(tmp_path, ledger, PATH=str(empty)))
+
+
+def test_git_ledger_dir_chua_clone_thi_raise(tmp_path):
+    plain = tmp_path / "ledger_thuong"
+    plain.mkdir()
+    (plain / ".git").write_text("")  # không phải repo thật
+    with pytest.raises(LedgerPublishError):
+        publish_config(_git_env(tmp_path, tmp_path / "khong_co"))
+    with pytest.raises(LedgerPublishError, match="git rev-parse"):
+        publish_config(_git_env(tmp_path, plain))
+
+
+def test_git_du_dieu_kien_thi_tra_repo_va_ssh(repos, tmp_path):
+    _, ledger = repos
+    repo, ssh = publish_config(_git_env(tmp_path, ledger))
+    assert repo == ledger and "StrictHostKeyChecking=yes" in ssh

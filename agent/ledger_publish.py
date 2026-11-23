@@ -30,6 +30,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,6 +41,7 @@ from data_pipeline.logger import get_logger
 logger = get_logger(__name__)
 
 PUBLISH_MODES = ("git", "none")
+REQUIRED_TOOLS = ("git", "ssh")  # git push qua ssh (GIT_SSH_COMMAND)
 HASHES_FILE = "hashes.txt"  # trùng agent/ledger_export.HASHES_FILE (test kiểm)
 DAY_FILE = re.compile(r"^\d{4}-\d{2}-\d{2}\.json$")
 # Danh tính commit cố định: container Airflow không có git config người dùng;
@@ -230,9 +232,20 @@ def publish_config(env: Mapping[str, str] = os.environ) -> Optional[tuple[Path, 
     ]
     if missing:
         raise LedgerPublishError(f"LEDGER_PUBLISH=git cần env: {', '.join(missing)}")
-    return Path(env["LEDGER_DIR"].strip()), ssh_command(
+    # 2026-11-23: image airflow (Debian) có ssh nhưng KHÔNG có git — trước đây
+    # chỉ lộ lúc 00:30 khi push. Kiểm ở đây = preflight lúc dựng + đầu DAG.
+    tools_missing = [t for t in REQUIRED_TOOLS if shutil.which(t, path=env.get("PATH")) is None]  # fmt: skip
+    if tools_missing:
+        raise LedgerPublishError(
+            f"LEDGER_PUBLISH=git nhưng không thấy lệnh: {', '.join(tools_missing)} "
+            "(cài trong Dockerfile.airflow)"
+        )
+    ssh = ssh_command(
         env["LEDGER_SSH_KEY"].strip(), env["LEDGER_SSH_KNOWN_HOSTS"].strip()
     )
+    repo = Path(env["LEDGER_DIR"].strip())
+    _check_repo(repo)  # chưa clone repo ledger vào LEDGER_DIR → đỏ ngay
+    return repo, ssh
 
 
 def publish_from_env(env: Mapping[str, str] = os.environ) -> Optional[PublishResult]:

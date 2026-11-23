@@ -47,3 +47,14 @@ RUN python -m pip check
 # nó sang volume rỗng lúc tạo. Volume ĐÃ tạo sai chủ thì không đổi: bootstrap
 # kiểm "ghi được" và in lệnh chown.
 RUN mkdir -p /home/airflow/.cache/huggingface
+
+# EC2 2026-11-23: dag_ledger_daily công bố hash bằng `git push` qua ssh
+# (agent/ledger_publish.py). Image gốc có ssh nhưng KHÔNG có git → push lỗi lúc
+# 00:30. Đặt CUỐI file để giữ cache các layer pip phía trên. Kiểm chạy được
+# ngay trong build; agent.ledger_publish.publish_config kiểm lại lúc preflight.
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/* \
+    && git --version
+USER airflow
