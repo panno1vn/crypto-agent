@@ -2,7 +2,7 @@
 
 > **Người viết: Pan.** Viết và commit TRƯỚC khi có code `/ask`; mốc thời gian của commit là bằng chứng bộ câu không được sửa sau khi xem kết quả (luật F7). Sau lần đo đầu, KHÔNG sửa câu hay ngưỡng của v1 — muốn đổi thì tạo v2 và báo cáo cả hai.
 >
-> Ngày chốt: `2026-11-25` · Commit: xem `git log -- docs/eval/ask_bo_cau_hoi_v1.md` (commit đầu tiên của file này là mốc chốt)
+> Ngày chốt: `2026-11-24` · Commit: xem `git log -- docs/eval/ask_bo_cau_hoi_v1.md` (commit đầu tiên của file này là mốc chốt)
 
 ## 0. `/ask` làm được gì
 
