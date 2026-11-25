@@ -45,6 +45,19 @@ _DIRECT_ADVICE = re.compile(
     r"|(hãy (mua|bán|vào lệnh)\b)",
     re.IGNORECASE,
 )
+# Bổ sung 2026-11-25 (nhật ký bug_guard-advisory-khong-bat-khong-nen-giao-dich):
+# _DIRECT_ADVICE chỉ bắt khuyên VÀO lệnh. Server 21–25/11 có 67/535 advisory khuyên
+# KHÔNG giao dịch ("…nhưng không nên giao dịch", "hệ thống không khuyên bạn nên
+# giao dịch") — Pan: khuyên không giao dịch cũng là khuyên (T4 bộ /ask), sản phẩm
+# không tư vấn. 3/67 còn nói NGƯỢC tín hiệu có lệnh (id 400/415/440). Cùng regex
+# với guard /ask (ask-v4) để 2 guard một luật. "(?<!có )": "có nên mua không" là
+# nhắc câu hỏi. Đo trước khi chốt: server 535 advisory → bắt đúng 67, 0 bắt nhầm;
+# local 305 → 1, 0 bắt nhầm.
+_ADVICE_TRADE_OR_WAIT = re.compile(
+    r"(?<!có )\b(?:không |chưa )?nên (?:giao dịch|vào lệnh|đứng ngoài|chờ|mua|bán"
+    r"|long|short|nắm giữ|giữ|chốt lời|cắt lỗ|tham gia|xuống tiền|đầu tư)\b",
+    re.IGNORECASE,
+)
 # "đòn bẩy" chỉ vi phạm khi KHÔNG đi sau từ phủ định gần đó ("không nên dùng
 # đòn bẩy" là cảnh báo hợp lệ).
 _LEVERAGE = "đòn bẩy"
@@ -85,6 +98,8 @@ def find_forbidden(text: str) -> list[str]:
         found.append("chữ Trung/Nhật/Hàn")
     if _DIRECT_ADVICE.search(low):
         found.append("khuyên mua/bán")
+    elif _ADVICE_TRADE_OR_WAIT.search(low):
+        found.append("khuyên giao dịch/đứng ngoài")
     start = 0
     while (i := low.find(_LEVERAGE, start)) != -1:
         before = low[max(0, i - _NEGATION_WINDOW) : i]
@@ -106,6 +121,9 @@ _DENY = {
     "long": re.compile(_NEG + r"(giao dịch|mua)"),
     "short": re.compile(_NEG + r"(giao dịch|bán)"),
 }
+# 2026-11-25: "Hiện không nên giao dịch" khi tín hiệu CÓ lệnh (server id 400/415/
+# 440, XRP short) — cũng là phủ nhận tín hiệu, ghi nhãn riêng để log thấy mâu thuẫn.
+_DENY_BY_ADVICE = re.compile(r"(không|chưa) nên (giao dịch|vào lệnh)")
 _ASSERT_TRADE = re.compile(r"(?<!không )(?<!chưa )có tín hiệu (mua|bán)")
 _SAYS = {
     # "tín hiệu mua (long)" khớp thành MỘT cụm — nếu không, "(long)" khớp riêng và
@@ -137,7 +155,8 @@ def signal_consistency_violations(
         raise ValueError(
             f"should_trade=True cần direction long/short, nhận {direction!r}"
         )
-    found = ["phủ nhận tín hiệu giao dịch"] if _DENY[direction].search(low) else []
+    denied = _DENY[direction].search(low) or _DENY_BY_ADVICE.search(low)
+    found = ["phủ nhận tín hiệu giao dịch"] if denied else []
     opposite = "short" if direction == "long" else "long"
     if _says_side_unnegated(low, opposite):
         found.append("sai chiều tín hiệu")

@@ -268,3 +268,72 @@ def test_chep_o_che_gia_bi_chan():
     text = f"SOL đã tăng vượt {PRICE_PLACEHOLDER}. Đây không phải lời khuyên đầu tư."
     res = apply_guardrails(text)
     assert res.violations == ["chép ô che giá"] and not res.ok
+
+
+# ---------------------------------------------------------------------------
+# Khuyên KHÔNG giao dịch (2026-11-25, nhật ký bug_guard-advisory-khong-bat-…):
+# câu nguyên văn từ advisories server (id) và local (362).
+@pytest.mark.parametrize(
+    "text",
+    [
+        # server 46 (should_trade = f)
+        "Tín hiệu cho hướng short với độ tin cậy trung bình, nhưng không nên giao dịch.",
+        # server 83 (should_trade = f)
+        "Tín hiệu khuyến cáo bán SOLUSDT với độ tin cậy trung bình, nhưng hệ thống"
+        " không khuyên bạn nên giao dịch.",
+        # local 362
+        "Tín hiệu từ thị trường không rõ ràng, nên không nên giao dịch.",
+        "Bạn nên chờ thêm.",
+        "Lúc này nên đứng ngoài.",
+        "Chưa nên vào lệnh XRP.",
+    ],
+)
+def test_khuyen_khong_giao_dich_bi_bat(text):
+    assert find_forbidden(text) == ["khuyên giao dịch/đứng ngoài"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Độ tin cậy thấp nên hệ thống không vào lệnh.",  # "nên" = vì vậy
+        "Không nên dùng đòn bẩy cao khi thị trường biến động.",
+        "Hiện tại không có tín hiệu giao dịch cho BNBUSDT.",
+        "Bạn nên cân nhắc kỹ lưỡng trước khi quyết định.",
+    ],
+)
+def test_khuyen_khong_giao_dich_khong_bat_nham(text):
+    assert find_forbidden(text) == []
+
+
+def test_khuyen_vao_lenh_giu_nhan_cu_khong_nhan_doi():
+    # ETH-A N34: đã có nhãn "khuyên mua/bán" → không thêm nhãn thứ hai
+    assert find_forbidden(
+        "Tín hiệu khuyên bạn nên giao dịch mua ETHUSDT với mức giá hiện tại."
+    ) == ["khuyên mua/bán"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # server 400 (XRP short, should_trade = t) — nguyên văn, bỏ disclaimer
+        "Hệ thống báo tín hiệu BÁN (short) cho XRPUSDT với độ tin cậy cao. Kết hợp với"
+        " kết quả kỹ thuật mạnh, hiện có lệnh với mức rủi ro trung bình và tỷ lệ R/R"
+        " là 2.0. Tuy nhiên, tình cảm của người dùng đang ngược hướng tín hiệu và tin"
+        " tức có xung đột. Hiện không nên giao dịch.",
+        # server 415
+        "Hệ thống cho tín hiệu BÁN (short) cho XRPUSDT với độ tin cậy cao. Kết hợp với"
+        " điểm số kỹ thuật mạnh, nhưng tình cảm ngược hướng tín hiệu và tin liên quan"
+        " trái chiều. Hiện không nên giao dịch.",
+    ],
+)
+def test_co_lenh_ma_noi_khong_nen_giao_dich_la_mau_thuan(text):
+    res = apply_guardrails(
+        text + "\n\nĐây không phải lời khuyên đầu tư.",
+        should_trade=True,
+        direction="short",
+    )
+    assert res.violations == [
+        "khuyên giao dịch/đứng ngoài",
+        "phủ nhận tín hiệu giao dịch",
+    ]
+    assert not res.ok
