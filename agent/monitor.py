@@ -47,6 +47,8 @@ LEDGER_DEADLINE_HOUR = 1  # dag_ledger_daily 00:30 UTC
 BOT_BEAT_MAX_AGE = timedelta(minutes=5)  # vòng đẩy 60 s → lỡ 5 vòng
 # > chu kỳ dag_monitor 15 phút: lượt chạy trễ vẫn thấy lỗi gửi giữa hai lượt
 BOT_SEND_FAIL_WINDOW = timedelta(minutes=30)
+# Đối chiếu Binance (dag_monitor, lượt phút 0–14 mỗi giờ). Xem reconcile_since.
+RECONCILE_WINDOW = timedelta(hours=48)
 
 
 @dataclass(frozen=True)
@@ -94,6 +96,22 @@ async def check_ohlcv(session, now: datetime, coins) -> CheckResult:
     return CheckResult(
         "ohlcv_fresh", True, f"nến 1h cuối ≥ {expected:%Y-%m-%d %H:%M} UTC"
     )
+
+
+def reconcile_since(now: datetime) -> datetime:
+    """
+    Mốc đầu cửa sổ đối chiếu Binance: now − 48 giờ, LÀM TRÒN XUỐNG đầu giờ.
+
+    Vì sao làm tròn (bug 22–29/11): lượt 00:00 UTC chạy lúc 00:00:0x →
+    since = 00:00:0x của 2 ngày trước, loại nến 1d mở 00:00:00 hôm đó; nến 1d
+    còn lại (hôm qua) vừa đóng lúc 00:00 và binance_ohlcv_hourly_sync ghi nó
+    ĐỒNG THỜI (00:00:00 → 00:00:21) → cửa sổ 1d rỗng → reconcile.scan raise
+    → dag_monitor đỏ mỗi đêm. Làm tròn → cửa sổ luôn chứa ít nhất 1 nến mỗi
+    khung đã ghi ở lượt sync GIỜ TRƯỚC, không phụ thuộc thứ tự 2 DAG cùng :00.
+    """
+    if now.tzinfo is not None:
+        raise ValueError("cần naive UTC")
+    return _floor_hour(now - RECONCILE_WINDOW)
 
 
 def check_reconcile(summary: dict[str, int], since: datetime) -> CheckResult:
