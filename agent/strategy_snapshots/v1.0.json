@@ -2,7 +2,7 @@
   "version": "v1.0",
   "python": "3.11",
   "created": "2026-11-23",
-  "ref": "4545545",
+  "ref": "1e449c8",
   "units": {
     "technical_analysis/confluence.py": "72c289fd8233d1651e8894ace1dbb659c693efdbb5c862b395b370b744b68b89",
     "technical_analysis/fibonacci.py": "d997743e5d8343b9af43a69e2ed13d1e9f3f93b5822ea2a760ab744ce51bd01b",

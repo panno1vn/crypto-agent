@@ -7,8 +7,8 @@
 
 | Mốc | Kế hoạch | Thực tế |
 |---|---|---|
-| N29–30 Risk Manager | SL/TP Long/Short × 3 mức rủi ro, NaN ATR | Xong (commit `9ae7565`), sizing theo % rủi ro, chặn ở balance |
-| N31 Signal Aggregator | Gộp TA + sentiment + news | Xong (`a33f570`); sentiment và news cùng nguồn (nợ #11) |
+| N29–30 Risk Manager | SL/TP Long/Short × 3 mức rủi ro, NaN ATR | Xong (commit `b3d9726`), sizing theo % rủi ro, chặn ở balance |
+| N31 Signal Aggregator | Gộp TA + sentiment + news | Xong (`d55ef62`); sentiment và news cùng nguồn (nợ #11) |
 | N32 Ablation | Trọng số có cơ sở | Đã chạy 3 lần; **lần 3 (2026-10-26, dữ liệu sạch + hết look-ahead) làm mất cơ sở của trọng số hiện tại** — mục 3.1 |
 | N33 Ollama | RAM/VRAM/latency, kiến trúc | Xong; Pan chốt `qwen2.5:3b` local/dự phòng, prod Bedrock, advisory = DAG mỗi giờ |
 | N34 AgentOutput + RAGAS | 20/20 hợp lệ, RAGAS judge local | Xong; guardrail bằng code |

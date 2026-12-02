@@ -1,19 +1,10 @@
-# .gitleaksignore — phát hiện LỊCH SỬ đã xử lý (2026-10-29). Mỗi dòng = commit:file:luật:dòng
-# (không chứa secret). Gồm: mật khẩu Postgres cũ trong 5 commit (ĐÃ ĐỔI mật khẩu 2026-10-29,
-# chuỗi vô dụng), giá trị mặc định cũ của POSTGRES_PASSWORD (đã gỡ), tài liệu trích mẫu lỗi,
-# và 2 báo nhầm generic-api-key (tokenizer="ProsusAI/finbert"; api_key=BINANCE_API_KEY là tên biến).
+# .gitleaksignore — phát hiện LỊCH SỬ đã xử lý. Mỗi dòng = commit:file:luật:dòng (không chứa secret).
+# 2026-12-02 (B8, D-2026-11-24e): lịch sử viết lại bằng git filter-repo → mọi mã commit đổi; mật
+# khẩu Postgres dev cũ (đã đổi 2026-10-29) được thay bằng *** trong MỌI commit, nên 11 dòng cũ của
+# nó không còn. Còn lại: 2 báo nhầm generic-api-key (tokenizer="ProsusAI/finbert";
+# api_key=BINANCE_API_KEY là tên biến) và giá trị mặc định cũ của POSTGRES_PASSWORD trong
+# ohlcv_pipeline.py — một từ thông dụng trùng tên user/DB mặc định, không phải secret (đã gỡ).
 # Phát hiện MỚI không được thêm vào đây khi chưa xác minh là báo nhầm / secret đã vô hiệu.
-4c680aa0bcefdece71b2ff739bc9644fd084b533:docs/GHI_CHU_NGAY7.md:mat-khau-mac-dinh-shell:284
-4c680aa0bcefdece71b2ff739bc9644fd084b533:docs/nhat-ky/2026-10-08_bug_ohlcv-sync-cua-so-co-dinh-2-ngay-khong-lap-lo-khi-stack-tat.md:mat-khau-mac-dinh-python:84
-666720e9e8636fef9b94e569d6177d8809173157:nlp/finbert_analyzer.py:generic-api-key:25
-68ac330078c41c40f2f2a66b85e4f1e132a48da8:scripts/manual/diag_ground_truth_gap.py:mat-khau-mac-dinh-python:34
-68ac330078c41c40f2f2a66b85e4f1e132a48da8:scripts/manual/diag_watermark_blast_radius.py:mat-khau-mac-dinh-python:29
-68ac330078c41c40f2f2a66b85e4f1e132a48da8:scripts/manual/diag_watermark_crosschannel.py:mat-khau-mac-dinh-python:38
-68ac330078c41c40f2f2a66b85e4f1e132a48da8:scripts/manual/eval_retrieval_day26.py:mat-khau-mac-dinh-python:83
-a6fb13a45245f6e5d550a6f17e18bdd9435bd35f:alembic.ini:dsn-mat-khau:89
-a6fb13a45245f6e5d550a6f17e18bdd9435bd35f:docker-compose.yml:mat-khau-mac-dinh-shell:11
-a6fb13a45245f6e5d550a6f17e18bdd9435bd35f:migrations/env.py:mat-khau-mac-dinh-python:22
-b3d2318bbfc3b198851a1b354c812f1e311d03b7:data_pipeline/binance/ohlcv_pipeline.py:generic-api-key:253
-b3d2318bbfc3b198851a1b354c812f1e311d03b7:data_pipeline/binance/ohlcv_pipeline.py:mat-khau-mac-dinh-python:26
-bf0e985b458d41dc82135adb5dee574cddb452dc:scripts/test_backtest_data.py:dsn-mat-khau:10
-e18081d8e40d7d20b3eb87600226396815f7b30c:docs/nhat-ky/2026-10-26_thay-doi_no-18-postgres-env.md:mat-khau-mac-dinh-shell:68
+65ffde2c1e392cf684512f98d91dd6c2a0adb51d:data_pipeline/binance/ohlcv_pipeline.py:generic-api-key:253
+65ffde2c1e392cf684512f98d91dd6c2a0adb51d:data_pipeline/binance/ohlcv_pipeline.py:mat-khau-mac-dinh-python:26
+85872936ec6d29cf3146cd07c70b9ded83abe157:nlp/finbert_analyzer.py:generic-api-key:25

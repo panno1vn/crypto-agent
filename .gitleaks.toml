@@ -1,8 +1,13 @@
 # .gitleaks.toml — luật gitleaks của repo (2026-10-29, luật 4: không commit secret)
 #
 # Chạy tự động trong pre-commit (.pre-commit-config.yaml, hook `gitleaks`:
-# chỉ quét phần THAY ĐỔI đang stage). Quét cả lịch sử bằng tay:
-#   docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --redact
+# chỉ quét phần THAY ĐỔI đang stage). Quét KIỂM TOÁN cả lịch sử bằng tay — BẪY: gitleaks
+# tự nạp .gitleaksignore từ thư mục hiện tại (--gitleaks-ignore-path mặc định "."), chạy trong
+# repo thì kết quả "sạch" chỉ là danh sách bỏ qua phản chiếu lại (B8, 2026-11-24). Cách đúng:
+#   git clone -q --mirror . /tmp/x/mirror.git && mkdir -p /tmp/x/rong && cd /tmp/x/rong
+#   gitleaks git /tmp/x/mirror.git --log-opts="--all" --config <repo>/.gitleaks.toml \
+#     --gitleaks-ignore-path /tmp/x/rong --redact --report-format json --report-path /tmp/x/gl.json
+# rồi so trường Fingerprint với .gitleaksignore (chỉ in RuleID/File/Commit, không in Secret).
 # Phát hiện lịch sử đã xử lý (đổi secret / báo nhầm) ghi ở .gitleaksignore.
 
 [extend]

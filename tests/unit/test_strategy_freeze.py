@@ -49,9 +49,9 @@ def test_code_hien_tai_khop_snapshot_moi_nhat():
 
 def test_snapshot_v1_0_ghim_dung_so_don_vi_frozen():
     data = sf.load_snapshot("v1.0")
-    assert (
-        data["ref"] == "4545545"
-    )  # commit chạy trên server lúc chốt (tag v1.0-dev-20261123)
+    # commit chạy trên server lúc chốt (tag v1.0-dev-20261123); ghi 4545545 trước khi
+    # lịch sử được viết lại ở B8 (2026-12-02), cùng cây code
+    assert data["ref"] == "1e449c8"
     assert set(data["units"]) == set(sf.FROZEN)
 
 

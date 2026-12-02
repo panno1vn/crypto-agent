@@ -101,7 +101,7 @@ async def _seed_all(factory):
 
 
 # sha256 của file ngày D1, D3 từ _seed_all — tính bằng code TRƯỚC khi đóng băng
-# COLUMNS (HEAD fc008c2, xuất "mọi cột của model"): đóng băng không đổi byte nào.
+# COLUMNS (HEAD 6385333, xuất "mọi cột của model"): đóng băng không đổi byte nào.
 GOLDEN_D1 = "2846535b9c33340c4c837b3ecff90e496dde106491ad1ea45752746f9d54f452"
 GOLDEN_D3 = "4af25bb9ecab5e5dc912fceb8c4a55bd8a7d310af50e2985fff7aaf70db52719"
 

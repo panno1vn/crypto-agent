@@ -2,7 +2,7 @@
 Phiên bản black/isort/flake8: .pre-commit-config.yaml PHẢI khớp requirements.txt.
 
 2026-11-23 (B2 CI): .venv có black 26.5.1, pre-commit ghim 23.11.0 → hai bản
-format ngược nhau (commit c20d913 format confluence.py bằng black 26, pre-commit
+format ngược nhau (commit b362640 format confluence.py bằng black 26, pre-commit
 23 lại muốn đổi về). CI chạy pre-commit trên toàn repo sẽ đỏ vì lệch công cụ,
 không vì lỗi code. Nâng một phía thì phải nâng phía kia trong cùng commit.
 """
