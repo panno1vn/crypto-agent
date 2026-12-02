@@ -81,7 +81,7 @@ def run_monitor():
                 from data_pipeline.binance.ohlcv_pipeline import TIMEFRAMES
                 from data_pipeline.binance.reconcile import scan, summarize
 
-                since = now - timedelta(hours=48)
+                since = m.reconcile_since(now)
                 client = await AsyncClient.create()
                 try:
                     res = await scan(engine, client, COINS, TIMEFRAMES, since=since)
