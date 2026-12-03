@@ -241,6 +241,23 @@ class Decision:
             "risk_amount": s(self.risk_amount),
         }
 
+    @classmethod
+    def from_json_dict(cls, d: dict) -> "Decision":
+        def dec(k):
+            return None if d[k] is None else Decimal(d[k])  # thiếu khoá → KeyError
+
+        return cls(
+            action=d["action"],
+            reason=d["reason"],
+            side=d["side"],
+            qty=dec("qty"),
+            sl_trigger=dec("sl_trigger"),
+            tp_trigger=dec("tp_trigger"),
+            leverage=d["leverage"],
+            capped_by_margin=d["capped_by_margin"],
+            risk_amount=dec("risk_amount"),
+        )
+
 
 def _skip(reason: str) -> Decision:
     return Decision(action=SKIP, reason=reason)

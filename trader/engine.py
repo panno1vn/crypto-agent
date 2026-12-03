@@ -226,6 +226,7 @@ def _open_entry(ex, sym, ids, decision, ev, sleep, fill_polls, fill_poll_s):
     ev(
         "entry_filled",
         order_id=entry.order_id,
+        side=entry.side,  # do SÀN trả về (Query Order): nguồn của kiểm C3
         avg_price=fmt(entry.avg_price),
         qty=fmt(entry.executed_qty),
     )
