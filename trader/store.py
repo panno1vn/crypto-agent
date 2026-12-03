@@ -325,16 +325,99 @@ def decision_from_json_dict(d: dict) -> Decision:
     )
 
 
-async def live_trades(session, wallet_id: int) -> list[TraderTrade]:
+@dataclass(frozen=True)
+class LiveTrade:
+    """Một dòng trades còn vị thế theo DB, kèm as_of của tín hiệu (mốc 72 giờ
+    tính từ as_of, giống agent/evaluator.py, để so được với kết cục "giấy")."""
+
+    wallet_id: int
+    signal_id: int
+    trader_version: str
+    symbol: str
+    status: str
+    side: str
+    qty: Decimal
+    sl_trigger: Decimal
+    tp_trigger: Decimal
+    as_of: datetime
+    opened_at: Optional[datetime]
+    closed_at: Optional[datetime]
+
+
+async def live_trades(session, wallet_id: int) -> list[LiveTrade]:
     """Dòng mà DB cho là còn vị thế trên sàn (đối soát duyệt)."""
     res = await session.execute(
-        select(TraderTrade)
+        select(TraderTrade, SignalLog.as_of)
+        .join(SignalLog, SignalLog.id == TraderTrade.signal_id)
         .where(
             TraderTrade.wallet_id == wallet_id, TraderTrade.status.in_(LIVE_STATUSES)
         )
         .order_by(TraderTrade.id)
     )
-    return list(res.scalars())
+    return [
+        LiveTrade(
+            wallet_id=t.wallet_id,
+            signal_id=t.signal_id,
+            trader_version=t.trader_version,
+            symbol=t.symbol,
+            status=t.status,
+            side=t.side,
+            qty=t.qty,
+            sl_trigger=t.sl_trigger,
+            tp_trigger=t.tp_trigger,
+            as_of=as_of,
+            opened_at=t.opened_at,
+            closed_at=t.closed_at,
+        )
+        for t, as_of in res.all()
+    ]
+
+
+async def apply_trade_update(
+    session,
+    wallet_id: int,
+    signal_id: int,
+    trader_version: str,
+    from_status: str,
+    values: dict,
+    events: Iterable[engine.Event],
+) -> None:
+    """Chuyển trạng thái 1 dòng trades (CHỈ khi đang ở from_status) + ghi events,
+    cùng transaction. Dòng đã đổi trạng thái bởi ai khác → RuntimeError."""
+    if from_status not in LIVE_STATUSES or from_status == OPENING:
+        raise ValueError(f"đối soát không chuyển từ trạng thái {from_status!r}")
+    rows = [
+        dict(
+            wallet_id=wallet_id,
+            signal_id=signal_id,
+            trader_version=trader_version,
+            kind=e.kind,
+            ts=e.ts,
+            data=e.data,
+        )
+        for e in events
+    ]
+    try:
+        upd = await session.execute(
+            update(TraderTrade)
+            .where(
+                TraderTrade.wallet_id == wallet_id,
+                TraderTrade.signal_id == signal_id,
+                TraderTrade.status == from_status,
+            )
+            .values(updated_ts=time.time(), **values)
+        )
+        if upd.rowcount != 1:
+            raise RuntimeError(
+                f"ví {wallet_id} tín hiệu {signal_id}: không còn ở '{from_status}' "
+                f"(rowcount={upd.rowcount})"
+            )
+        if rows:
+            await session.execute(insert(TraderEvent), rows)
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        raise
 
 
 async def record_balance(

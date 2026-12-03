@@ -397,3 +397,70 @@ async def test_gia_dong_khan_cap_chua_biet_thi_null_khong_ghi_0(db_session):
 
     t = await _trade(db_session, wid, sig.signal_id)
     assert t.status == "closed" and t.exit_avg_price is None
+
+
+async def _opened(db_session):
+    """Ví + tín hiệu + quyết định + mở trên sàn giả + ghi kết quả. Trả (wid, sig, fx)."""
+    wid = await _wallet(db_session)
+    await _signal(db_session)
+    sig = (await S.undecided_signals(db_session, wid, "v1.0", AS_OF))[0].signal
+    inp = _input(sig)
+    dec = R.decide(inp)
+    await S.record_decision(db_session, wid, inp, dec, ts=T0 - 1)
+    fx = _fx()
+    res = _open(fx, wid, inp, dec)
+    await S.record_open_result(db_session, wid, sig.signal_id, "t1", res)
+    return wid, sig, fx
+
+
+@pytest.mark.asyncio
+async def test_live_trades_kem_as_of_cua_tin_hieu(db_session):
+    wid, sig, _ = await _opened(db_session)
+    (lt,) = await S.live_trades(db_session, wid)
+    assert (lt.as_of, lt.side, lt.qty, lt.status) == (AS_OF, "SELL", D("5"), "open")
+
+
+@pytest.mark.asyncio
+async def test_doi_soat_sl_khop_ghi_duoc_vao_db(db_session):
+    from trader import reconcile as C
+
+    wid, sig, fx = await _opened(db_session)
+    fx.set_mark("SOLUSDT", D("102.5"))  # SL khớp trên sàn
+    ticks = count(T0 + 3600, 1)
+    rep = C.reconcile_wallet(
+        fx, wid, await S.live_trades(db_session, wid), clock=lambda: float(next(ticks))
+    )
+    for u in rep.updates:
+        await S.apply_trade_update(
+            db_session,
+            wid,
+            u.signal_id,
+            u.trader_version,
+            u.from_status,
+            u.values,
+            u.events,
+        )
+    await S.record_events(db_session, wid, None, "t1", rep.wallet_events)
+
+    t = await _trade(db_session, wid, sig.signal_id)
+    assert (t.status, t.exit_reason) == ("closed", "sl")  # qua CHECK closed
+    assert t.closed_at == datetime(2025, 12, 3, 11, 0)
+    assert await S.live_trades(db_session, wid) == []
+    ks = [e.kind for e in await S.events_for(db_session, wid, sig.signal_id)]
+    assert ks[-2:] == ["reconcile_closed", "orphan_canceled"]
+
+
+@pytest.mark.asyncio
+async def test_apply_chi_tu_dung_trang_thai_cu(db_session):
+    wid, sig, _ = await _opened(db_session)
+    n = await _count(db_session, M.TraderEvent)
+    ev = [E.Event(1.0, "x", {})]
+    with pytest.raises(RuntimeError, match="không còn ở 'naked'"):
+        await S.apply_trade_update(
+            db_session, wid, sig.signal_id, "t1", "naked", {"status": "open"}, ev
+        )
+    assert await _count(db_session, M.TraderEvent) == n
+    with pytest.raises(ValueError, match="opening"):
+        await S.apply_trade_update(
+            db_session, wid, sig.signal_id, "t1", "opening", {}, ev
+        )

@@ -136,7 +136,7 @@ def open_position(
     res = OpenResult(status=OPEN, entry=entry, events=events)
 
     # 4. SL — ca nguy hiểm nhất
-    res.sl = _place_algo(
+    res.sl = place_algo(
         ex,
         sym,
         close_side,
@@ -166,7 +166,7 @@ def open_position(
         return res
 
     # 5. TP
-    res.tp = _place_algo(
+    res.tp = place_algo(
         ex,
         sym,
         close_side,
@@ -232,7 +232,7 @@ def _open_entry(ex, sym, ids, decision, ev, sleep, fill_polls, fill_poll_s):
     return entry
 
 
-def _place_algo(
+def place_algo(
     ex, sym, side, order_type, trigger, cid, tag, attempts, delay, sleep, ev
 ):
     for attempt in range(1, attempts + 1):
