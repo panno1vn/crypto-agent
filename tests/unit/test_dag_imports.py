@@ -29,7 +29,7 @@ REPO = Path(__file__).resolve().parents[2]
 DAG_FILES = sorted((REPO / "dags").glob("*.py")) + sorted(
     (REPO / "scripts" / "manual").glob("*.py")
 )
-REPO_PACKAGES = {"agent", "data_pipeline", "nlp", "rag", "technical_analysis"}
+REPO_PACKAGES = {"agent", "data_pipeline", "nlp", "rag", "technical_analysis", "trader"}
 
 
 def _repo_imports(tree: ast.AST) -> list[tuple[str, str, int]]:

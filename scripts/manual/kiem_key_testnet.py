@@ -24,7 +24,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from binance.exceptions import BinanceAPIException  # noqa: E402
 
-from trader import keys as K  # noqa: E402
+from trader.keys import (  # noqa: E402
+    DEMO_FAPI_PREFIX,
+    key_tail,
+    load_api_key,
+    load_private_key_pem,
+    make_demo_client,
+)
 
 D = Path("~/.config/crypto-agent/testnet")
 
@@ -37,9 +43,9 @@ def main() -> int:
     )
     a = ap.parse_args()
 
-    api_key = K.load_api_key(a.api_key_file)
-    client = K.make_demo_client(api_key, K.load_private_key_pem(a.private_key_file))
-    print(f"key {K.key_tail(api_key)} → {K.DEMO_FAPI_PREFIX}")
+    api_key = load_api_key(a.api_key_file)
+    client = make_demo_client(api_key, load_private_key_pem(a.private_key_file))
+    print(f"key {key_tail(api_key)} → {DEMO_FAPI_PREFIX}")
 
     t0 = time.time()
     server_ms = client.futures_time()["serverTime"]
