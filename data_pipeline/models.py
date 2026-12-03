@@ -31,12 +31,14 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
     event,
 )
+from sqlalchemy import text as sa_text  # cột BotFeedback.text trùng tên
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import declarative_base, relationship
 from sqlalchemy.sql import func
@@ -514,3 +516,136 @@ class TelegramChannelState(Base):
         DateTime, nullable=False
     )  # naive UTC, lúc chuyển sang trạng thái này
     checked_at = Column(DateTime, nullable=False)
+
+
+# ==========================================
+# 5. TRADER TESTNET (B9) — Binance USDⓈ-M Futures DEMO, tiền ảo
+# ==========================================
+# Mục tiêu: chứng minh tín hiệu được thực thi ĐÚNG LUẬT đã viết trước, không
+# chứng minh lợi nhuận. Bằng chứng nằm ở 2 bảng APPEND-ONLY (trigger như sổ tín
+# hiệu): testnet_events (mọi bước, kèm đầu vào đầy đủ để chạy lại
+# trader.rules.decide) và testnet_balance_snapshots. testnet_trades là bảng
+# TRẠNG THÁI (sửa được) cho đối soát tra nhanh — dựng lại được từ events, không
+# phải bằng chứng. Key API lưu ĐÃ MÃ HOÁ (Fernet), không bao giờ ở dạng rõ.
+
+TESTNET_TRADE_STATUSES = (
+    "skipped",  # luật bỏ qua (decision = skip)
+    "opening",  # đã ghi trước khi gửi entry (bot chết giữa chừng → phục hồi)
+    "open",
+    "open_no_tp",
+    "naked",  # entry khớp, SL lỗi, đóng khẩn cấp cũng lỗi → báo ĐỎ
+    "closed",
+)
+TESTNET_EXIT_REASONS = ("tp", "sl", "het_han", "khan_cap_sl_loi", "dong_tay")
+
+
+class TraderWallet(Base):
+    __tablename__ = "testnet_wallets"
+    __table_args__ = (
+        # Trang công khai chỉ hiện MỘT ví (D1): tối đa 1 dòng is_public.
+        Index(
+            "uq_testnet_wallets_one_public",
+            "is_public",
+            unique=True,
+            postgresql_where=sa_text("is_public"),
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(40), nullable=False, unique=True)
+    api_key_enc = Column(Text, nullable=False)  # Fernet token
+    private_key_enc = Column(Text, nullable=False)  # Fernet token của PEM Ed25519
+    key_tail = Column(String(8), nullable=False)  # 4 ký tự cuối, để hiển thị
+    is_public = Column(Boolean, nullable=False)
+    autotrade = Column(Boolean, nullable=False)
+    disabled_reason = Column(Text, nullable=True)  # tự tắt (vd NAKED) thì ghi lý do
+    created_at = Column(DateTime, nullable=False)  # naive UTC
+
+
+class TraderTrade(Base):
+    __tablename__ = "testnet_trades"
+    __table_args__ = (
+        # Một tín hiệu chỉ được quyết MỘT lần trên một ví (chống vào lệnh trùng).
+        UniqueConstraint(
+            "wallet_id", "signal_id", name="uq_testnet_trades_wallet_signal"
+        ),
+        CheckConstraint(
+            "decision IN ('enter', 'skip')", name="ck_testnet_trades_decision"
+        ),
+        CheckConstraint(
+            "status IN (" + ", ".join(f"'{x}'" for x in TESTNET_TRADE_STATUSES) + ")",
+            name="ck_testnet_trades_status",
+        ),
+        CheckConstraint(
+            "(decision = 'skip' AND status = 'skipped' AND skip_reason IS NOT NULL)"
+            " OR (decision = 'enter' AND status <> 'skipped' AND skip_reason IS NULL)",
+            name="ck_testnet_trades_skip",
+        ),
+        CheckConstraint(
+            "exit_reason IS NULL OR exit_reason IN ("
+            + ", ".join(f"'{x}'" for x in TESTNET_EXIT_REASONS)
+            + ")",
+            name="ck_testnet_trades_exit_reason",
+        ),
+        CheckConstraint(
+            "(status = 'closed') = (exit_reason IS NOT NULL AND closed_at IS NOT NULL)",
+            name="ck_testnet_trades_closed",
+        ),
+    )
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    wallet_id = Column(Integer, ForeignKey("testnet_wallets.id"), nullable=False)
+    signal_id = Column(BigInteger, ForeignKey("signal_log.id"), nullable=False)
+    trader_version = Column(String(10), nullable=False)
+    symbol = Column(String(20), nullable=False)
+    decision = Column(String(8), nullable=False)
+    skip_reason = Column(String(20), nullable=True)
+    status = Column(String(16), nullable=False)
+    side = Column(String(4), nullable=True)  # BUY | SELL (entry)
+    qty = Column(DECIMAL(28, 12), nullable=True)
+    sl_trigger = Column(DECIMAL(28, 12), nullable=True)
+    tp_trigger = Column(DECIMAL(28, 12), nullable=True)
+    entry_avg_price = Column(DECIMAL(28, 12), nullable=True)
+    opened_at = Column(DateTime, nullable=True)  # naive UTC, lúc entry khớp
+    exit_reason = Column(String(20), nullable=True)
+    exit_avg_price = Column(DECIMAL(28, 12), nullable=True)
+    closed_at = Column(DateTime, nullable=True)
+    created_ts = Column(Float(precision=53), nullable=False)  # time.time()
+    updated_ts = Column(Float(precision=53), nullable=False)
+
+
+class TraderEvent(Base):
+    """Nhật ký mọi bước (append-only). kind vd: decision, leverage_set,
+    entry_sent, entry_filled, sl_placed, sl_error, emergency_closed,
+    reconcile_closed, orphan_canceled… data = JSON chuỗi (Decimal → str)."""
+
+    __tablename__ = "testnet_events"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    wallet_id = Column(Integer, ForeignKey("testnet_wallets.id"), nullable=False)
+    signal_id = Column(BigInteger, ForeignKey("signal_log.id"), nullable=True)
+    trader_version = Column(String(10), nullable=False)
+    kind = Column(String(40), nullable=False)
+    ts = Column(Float(precision=53), nullable=False)  # time.time() lúc xảy ra
+    data = Column(JSONB, nullable=False)
+
+
+class TraderBalanceSnapshot(Base):
+    __tablename__ = "testnet_balance_snapshots"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    wallet_id = Column(Integer, ForeignKey("testnet_wallets.id"), nullable=False)
+    ts = Column(Float(precision=53), nullable=False)
+    wallet_balance = Column(DECIMAL(28, 12), nullable=False)
+    available_balance = Column(DECIMAL(28, 12), nullable=False)
+    unrealized_pnl = Column(DECIMAL(28, 12), nullable=False)
+
+
+TESTNET_APPEND_ONLY_TABLES = (
+    TraderEvent.__table__,
+    TraderBalanceSnapshot.__table__,
+)
+for _table in TESTNET_APPEND_ONLY_TABLES:
+    event.listen(_table, "after_create", DDL(APPEND_ONLY_FUNCTION_SQL))
+    for _sql in append_only_trigger_sql(_table.name):
+        event.listen(_table, "after_create", DDL(_sql))
