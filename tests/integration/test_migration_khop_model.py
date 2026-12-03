@@ -110,3 +110,55 @@ def test_downgrade_roi_upgrade_lai_van_khop(db_trong):
     _alembic("upgrade", "head")
     diff, trig = _diff_and_triggers()
     assert diff == [] and _trigger_mong_doi() <= trig
+
+
+DB_MODEL = "crypto_agent_migration_model_test"
+
+CHECKS_SQL = """
+SELECT c.conrelid::regclass::text, c.conname, pg_get_constraintdef(c.oid)
+FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
+WHERE c.contype = 'c' AND n.nspname = 'public'
+"""
+
+
+async def _checks(database: str) -> dict:
+    c = await asyncpg.connect(
+        _url(database, "postgresql").render_as_string(hide_password=False)
+    )
+    try:
+        return {(r[0], r[1]): r[2] for r in await c.fetch(CHECKS_SQL)}
+    finally:
+        await c.close()
+
+
+@pytest.fixture
+def db_model():
+    """DB thứ hai dựng bằng create_all (đường của DB test)."""
+    assert DB_MODEL.endswith("_test")
+
+    async def setup():
+        await _admin(f'DROP DATABASE IF EXISTS "{DB_MODEL}"')
+        await _admin(f'CREATE DATABASE "{DB_MODEL}"')
+        eng = create_async_engine(
+            _url(DB_MODEL, "postgresql+asyncpg").render_as_string(hide_password=False)
+        )
+        try:
+            async with eng.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+        finally:
+            await eng.dispose()
+
+    asyncio.run(setup())
+    yield
+    asyncio.run(_admin(f'DROP DATABASE IF EXISTS "{DB_MODEL}"'))
+
+
+def test_check_constraint_khop_giua_alembic_va_model(db_trong, db_model):
+    """compare_metadata KHÔNG so CHECK: thêm giá trị vào CHECK ở model mà quên
+    migration thì test kia vẫn xanh, prod thì chặn. So nguyên văn định nghĩa
+    Postgres đã chuẩn hoá (pg_get_constraintdef)."""
+    _alembic("upgrade", "head")
+    got = asyncio.run(_checks(DB))
+    want = asyncio.run(_checks(DB_MODEL))
+    assert want, "create_all không sinh CHECK nào — truy vấn sai?"
+    assert got == want

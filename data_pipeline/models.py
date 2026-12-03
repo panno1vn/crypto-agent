@@ -535,6 +535,9 @@ TESTNET_TRADE_STATUSES = (
     "open_no_tp",
     "naked",  # entry khớp, SL lỗi, đóng khẩn cấp cũng lỗi → báo ĐỎ
     "closed",
+    # quyết định vào lệnh nhưng entry KHÔNG khớp sau cửa sổ thử lại (vd sàn lỗi
+    # kéo dài); bỏ, không vào muộn với giá/SL cũ. Phiếu kiểm chấm trượt.
+    "aborted",
 )
 TESTNET_EXIT_REASONS = ("tp", "sl", "het_han", "khan_cap_sl_loi", "dong_tay")
 
