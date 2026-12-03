@@ -62,8 +62,18 @@ class FakeClient:
 
     def futures_position_information(self, **p):
         rows = [
-            {"symbol": "SOLUSDT", "positionAmt": "-3.50", "entryPrice": "141.2"},
-            {"symbol": "BTCUSDT", "positionAmt": "0.000", "entryPrice": "0.0"},
+            {
+                "symbol": "SOLUSDT",
+                "positionAmt": "-3.50",
+                "entryPrice": "141.2",
+                "unRealizedProfit": "-0.17500000",
+            },
+            {
+                "symbol": "BTCUSDT",
+                "positionAmt": "0.000",
+                "entryPrice": "0.0",
+                "unRealizedProfit": "0.00000000",
+            },
         ]
         return self._rec("futures_position_information", p, rows)
 
@@ -194,7 +204,9 @@ def test_filters_khong_co_symbol_raise(bx):
 def test_mark_balance_positions(bx):
     assert bx.mark_price("SOLUSDT") == D("141.25")
     assert bx.balance() == X.Balance(wallet=D("5000.00"), available=D("4800.50"))
-    assert bx.positions() == {"SOLUSDT": X.Position("SOLUSDT", D("-3.50"), D("141.2"))}
+    assert bx.positions() == {
+        "SOLUSDT": X.Position("SOLUSDT", D("-3.50"), D("141.2"), D("-0.175"))
+    }
     assert bx.is_hedge_mode() is False
 
 
@@ -207,7 +219,12 @@ def test_balance_khong_co_usdt_raise(bx, fc):
 
 
 def test_positions_hai_dong_cung_symbol_raise(bx, fc):
-    row = {"symbol": "SOLUSDT", "positionAmt": "1", "entryPrice": "1"}
+    row = {
+        "symbol": "SOLUSDT",
+        "positionAmt": "1",
+        "entryPrice": "1",
+        "unRealizedProfit": "0",
+    }
     fc.futures_position_information = lambda **p: [row, row]
     with pytest.raises(ValueError, match="hedge"):
         bx.positions()
@@ -344,7 +361,9 @@ def test_fake_short_cham_sl_dong_vi_the_va_lo(fx):
     fx.set_mark("SOLUSDT", D("102"))
     assert fx.positions() == {}
     assert fx.wallet == D("990")  # (100 − 102) × 5
-    assert fx.get_algo("ca-1-7-sl").status == "FINISHED"
+    sl = fx.get_algo("ca-1-7-sl")
+    assert sl.fired() is True and sl.actual_price == D("102")
+    assert fx.get_algo("ca-1-7-tp").fired() is False
     assert [a.client_algo_id for a in fx.open_algos()] == ["ca-1-7-tp"]  # mồ côi
 
 
@@ -445,3 +464,35 @@ def test_fake_unknown_applied_van_tao_lenh():
     with pytest.raises(X.ExchangeUnknown):
         fx.market_order("SOLUSDT", "SELL", D("1"), "b")
     assert fx.get_order("SOLUSDT", "b") is None
+
+
+# ---- field "đã kích hoạt" có tài liệu (Query Algo Order, đọc 4/12) ----
+
+
+def test_algo_doc_actual_order_va_gia(bx, fc):
+    resp = fc._algo_resp({}, "BAT_KY")
+    resp.update(actualOrderId="8886774", actualPrice="102.05000")
+    fc.futures_get_algo_order = lambda **p: resp
+    a = bx.get_algo("ca-1-7-sl")
+    assert a.fired() is True and a.actual_price == D("102.05")
+
+
+def test_algo_chua_kich_hoat_la_chuoi_rong(bx, fc):
+    resp = fc._algo_resp({}, "NEW")
+    resp.update(actualOrderId="", actualPrice="0.00000")
+    fc.futures_get_algo_order = lambda **p: resp
+    assert bx.get_algo("ca-1-7-sl").fired() is False
+
+
+def test_algo_thieu_field_la_khong_biet_khong_phai_chua_kich_hoat(bx):
+    # response tạo lệnh / bản cũ không có actualOrderId → None, không phải False
+    a = bx.place_close_algo("SOLUSDT", "BUY", X.STOP_MARKET, D("150"), "ca-1-7-sl")
+    assert a.actual_order_id is None and a.fired() is None
+
+
+def test_vi_the_thieu_unrealized_thi_raise(bx, fc):
+    fc.futures_position_information = lambda **p: [
+        {"symbol": "SOLUSDT", "positionAmt": "-1", "entryPrice": "1"}
+    ]
+    with pytest.raises(KeyError, match="unRealizedProfit"):
+        bx.positions()

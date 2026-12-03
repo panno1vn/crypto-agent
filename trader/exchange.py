@@ -99,6 +99,7 @@ class Position:
     symbol: str
     amt: Decimal  # có dấu: > 0 long, < 0 short (`positionAmt`)
     entry_price: Decimal
+    unrealized: Decimal = Decimal(0)  # `unRealizedProfit` (Position V3, model SDK)
 
 
 @dataclass(frozen=True)
@@ -120,8 +121,19 @@ class AlgoOrder:
     side: str
     order_type: str  # STOP_MARKET | TAKE_PROFIT_MARKET
     trigger_price: Decimal
-    status: str  # algoStatus: NEW, CANCELED, … (docs không liệt kê đủ)
+    status: str  # algoStatus: docs + SDK KHÔNG liệt kê giá trị (đọc 4/12) → chỉ so "NEW"
     close_position: bool
+    # Query Algo Order (docs 4/12): actualOrderId "Empty string if not triggered;
+    # orderId if triggered"; actualPrice "0 if not triggered; average price if
+    # filled". None = response KHÔNG có key (vd response tạo lệnh) → không biết.
+    actual_order_id: Optional[str] = None
+    actual_price: Optional[Decimal] = None
+
+    def fired(self) -> Optional[bool]:
+        """Đã kích hoạt chưa, theo field có tài liệu; None = không biết."""
+        if self.actual_order_id is None:
+            return None
+        return self.actual_order_id != ""
 
 
 class Exchange(Protocol):
@@ -221,6 +233,12 @@ def _algo(r: dict) -> AlgoOrder:
         trigger_price=Decimal(r["triggerPrice"]),
         status=r["algoStatus"],
         close_position=bool(r["closePosition"]),
+        actual_order_id=(
+            None if r.get("actualOrderId") is None else str(r["actualOrderId"])
+        ),
+        actual_price=(
+            None if r.get("actualPrice") is None else Decimal(r["actualPrice"])
+        ),
     )
 
 
@@ -289,7 +307,12 @@ class BinanceExchange:
             if amt != 0:
                 if p["symbol"] in out:
                     raise ValueError(f"{p['symbol']}: 2 dòng vị thế (hedge mode?)")
-                out[p["symbol"]] = Position(p["symbol"], amt, Decimal(p["entryPrice"]))
+                out[p["symbol"]] = Position(
+                    p["symbol"],
+                    amt,
+                    Decimal(p["entryPrice"]),
+                    Decimal(p["unRealizedProfit"]),  # thiếu → KeyError, không coi là 0
+                )
         return out
 
     def is_hedge_mode(self) -> bool:
@@ -445,7 +468,10 @@ class FakeExchange:
 
     def positions(self):
         self._enter("positions")
-        return dict(self._pos)
+        return {
+            s: replace(p, unrealized=(self.marks[s] - p.entry_price) * p.amt)
+            for s, p in self._pos.items()
+        }
 
     def is_hedge_mode(self):
         self._enter("is_hedge_mode")
@@ -519,7 +545,16 @@ class FakeExchange:
                 ORDER_WOULD_IMMEDIATELY_TRIGGER, "Order would immediately trigger."
             )
         a = AlgoOrder(
-            symbol, self._id(), client_algo_id, side, order_type, trigger, "NEW", True
+            symbol,
+            self._id(),
+            client_algo_id,
+            side,
+            order_type,
+            trigger,
+            "NEW",
+            True,
+            actual_order_id="",
+            actual_price=Decimal(0),
         )
         self._algos[client_algo_id] = a
         return self._leave("place_close_algo", a)
@@ -564,9 +599,18 @@ class FakeExchange:
                 )
             if hit:
                 cur = self._pos.get(symbol)
+                px = Decimal(0)
                 if cur is not None:
-                    self._fill(symbol, a.side, abs(cur.amt))
+                    px = self._fill(symbol, a.side, abs(cur.amt))
                 # Lệnh algo còn lại để NEW (ca xấu nhất). Docs không nói sàn có tự huỷ
                 # lệnh closePosition còn lại hay không (chưa xác minh) → đối soát luôn
                 # kiểm và huỷ, không dựa vào sàn.
-                self._algos[k] = replace(a, status="FINISHED")
+                # Tên trạng thái sau kích hoạt KHÔNG có trong docs: sàn giả dùng
+                # một tên bịa có chủ đích, để code nào dựa vào tên trạng thái
+                # (thay vì actualOrderId) sẽ hỏng trong test.
+                self._algos[k] = replace(
+                    a,
+                    status="DA_KICH_HOAT_GIA",
+                    actual_order_id=str(self._id()),
+                    actual_price=px,
+                )

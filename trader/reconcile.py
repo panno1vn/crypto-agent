@@ -25,9 +25,11 @@ Cấp ví:
     (có người can thiệp tay, hoặc lỗi logic).
   - Lệnh algo `ca-<ví>-…` còn NEW mà không thuộc dòng sống nào → huỷ (C9).
 
-Giả định CHƯA XÁC MINH trên sàn thật (3/12 mới quan sát đóng bằng MARKET):
-trạng thái của algo sau khi kích hoạt là TRIGGERED hoặc FINISHED. Sai giả định
-thì rơi vào nhánh "không xác định" → báo ĐỎ, không ghi sai lý do.
+"SL/TP đã kích hoạt" xác định bằng `actualOrderId` của Query Algo Order (docs
+4/12: "Empty string if not triggered; orderId if triggered"), giá thoát bằng
+`actualPrice` ("average price if filled"). KHÔNG dựa vào tên `algoStatus`: docs
+và SDK không liệt kê các giá trị (bản trước giả định TRIGGERED/FINISHED, đã bỏ).
+Response thiếu field → không biết → nhánh "không xác định" (ĐỎ).
 """
 
 from __future__ import annotations
@@ -51,7 +53,6 @@ from trader.exchange import (
 from trader.store import LiveTrade, ts_to_naive_utc
 
 HORIZON = timedelta(hours=72)  # = agent/evaluator.HORIZON (test giữ bằng nhau)
-ALGO_FIRED = ("TRIGGERED", "FINISHED")
 ALGO_NEW = "NEW"
 
 # Mức cảnh báo cho bên gọi (vòng chạy gửi Telegram).
@@ -193,15 +194,22 @@ def _closed_on_exchange(ex, t, ids, mine, ev, rep, upd, now) -> None:
     else:
         sl = ex.get_algo(ids["sl"])
         tp = ex.get_algo(ids["tp"])
-        sl_hit = sl is not None and sl.status in ALGO_FIRED
-        tp_hit = tp is not None and tp.status in ALGO_FIRED
-        if sl_hit != tp_hit:
-            reason = "sl" if sl_hit else "tp"
+        # Kết luận chỉ khi ĐÚNG MỘT lệnh đã kích hoạt và không lệnh nào thiếu
+        # field (fired() None = response không có actualOrderId → không biết).
+        algos = [a for a in (sl, tp) if a is not None]
+        fired = [a for a in algos if a.fired() is True]
+        unknown = any(a.fired() is None for a in algos)
+        if len(fired) == 1 and not unknown:
+            hit = fired[0]
+            reason = "sl" if hit is sl else "tp"
+            exit_px = hit.actual_price if hit.actual_price else None
         else:
             ev(
                 "reconcile_exit_unknown",
                 sl_status=None if sl is None else sl.status,
+                sl_actual_order=None if sl is None else sl.actual_order_id,
                 tp_status=None if tp is None else tp.status,
+                tp_actual_order=None if tp is None else tp.actual_order_id,
             )
             rep.alert(
                 RED,

@@ -201,3 +201,40 @@ def test_tu_choi_dong_opening_hoac_vi_khac(fx):
         run(fx, [trade("opening")])
     with pytest.raises(ValueError):
         run(fx, [trade(wallet_id=2)])
+
+
+# ---- "đã kích hoạt" theo actualOrderId (docs), không theo tên algoStatus ----
+
+
+def test_gia_thoat_lay_tu_actual_price(fx):
+    fx.set_mark("SOLUSDT", D("102.5"))
+    (u,) = run(fx, [trade()]).updates
+    assert u.values["exit_avg_price"] == D("102.5")
+
+
+def test_algo_thieu_field_thi_khong_doan(fx):
+    from dataclasses import replace
+
+    fx.set_mark("SOLUSDT", D("102.5"))
+    k = "ca-1-7-sl"
+    fx._algos[k] = replace(fx._algos[k], actual_order_id=None)  # response thiếu key
+    rep = run(fx, [trade()])
+    assert rep.updates[0].values == {} and rep.alerts[0][0] == C.RED
+
+
+def test_chi_co_sl_ma_sl_khop_thi_ghi_sl(fx):
+    fx.cancel_algo(fx.get_algo("ca-1-7-tp").algo_id)
+    del fx._algos["ca-1-7-tp"]  # TP chưa từng tồn tại (open_no_tp)
+    fx.set_mark("SOLUSDT", D("102.5"))
+    (u,) = run(fx, [trade("open_no_tp")]).updates
+    assert u.values["exit_reason"] == "sl"
+
+
+def test_ca_hai_cung_kich_hoat_thi_khong_doan(fx):
+    from dataclasses import replace
+
+    fx.set_mark("SOLUSDT", D("102.5"))
+    k = "ca-1-7-tp"
+    fx._algos[k] = replace(fx._algos[k], actual_order_id="999")
+    rep = run(fx, [trade()])
+    assert rep.updates[0].values == {} and rep.alerts[0][0] == C.RED
