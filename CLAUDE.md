@@ -1,12 +1,12 @@
 # CLAUDE.md — crypto-agent
 
-Hệ thống crypto market intelligence: Telegram (13 kênh vi/en) + Binance OHLCV → sentiment (PhoBERT/FinBERT) + Technical Analysis + RAG (ChromaDB) → Signal Aggregator → Risk Manager → LLM agent (Ollama, chưa làm) → Binance Testnet (chưa làm).
+Hệ thống crypto market intelligence: Telegram (19 kênh vi/en) + Binance OHLCV → sentiment (PhoBERT/FinBERT) + Technical Analysis + RAG (ChromaDB) → Signal Aggregator → Risk Manager → giải thích bằng LLM (Bedrock Nova Lite) → Telegram bot + sổ ledger công khai. Đang chạy thật từ 2026-12-01 (chiến lược `v1.0`). Binance Testnet: chưa làm.
 
 Chủ dự án: **Pan**, sinh viên IT, xây dự án này để luyện kỹ năng AI Engineer và làm portfolio. Dự án đi theo roadmap 70 ngày (`crypto_agent_roadmap_v2.md` ở gốc repo).
 
 **Mục tiêu (đổi 2026-10-25, phần "v3" đầu roadmap):** hệ thống chạy 24/7 cho **người dùng thật** (closed beta, miễn phí, không giữ tiền, không auto-trade cho người dùng), ghi kết quả vận hành 3 tháng làm bằng chứng cho nhà tuyển dụng. Hệ quả cho mọi quyết định kỹ thuật: go-live 2026-12-01 → 2027-02-28 (mùa tuyển dụng) trên AWS paid plan, `t4g.large` (ARM 8 GB; nâng `r7g.large` nếu đo không đủ), LLM theo token qua Bedrock (server không tự host LLM; `qwen2.5:7b` local chỉ để phát triển) — Pan chốt 2026-10-25; `signal_log` append-only; endpoint ngoài (LLM, DB, Chroma) đọc từ env bắt buộc; đóng băng chiến lược trong lúc ghi kết quả, đổi chiến lược thì tăng version.
 
-**Trước khi làm bất cứ việc gì: đọc `docs/context/00_README.md`**, rồi đọc file liên quan đến task. Bộ `docs/context/` là bản tổng hợp toàn bộ context từ các phiên làm việc trước. Nhật ký từng ngày nằm ở `docs/GHI_CHU_NGAY*.md`.
+**Trước khi làm bất cứ việc gì: đọc `docs/context/00_README.md`**, rồi đọc file liên quan đến task. Bộ `docs/context/` là bản tổng hợp toàn bộ context từ các phiên làm việc trước. Nhật ký từng ngày nằm ở `docs/GHI_CHU_NGAY*.md`, nhật ký task ở `docs/nhat-ky/`. Các file này là tài liệu nội bộ, CHỈ có trên máy local của Pan (không có trong repo công khai).
 
 ---
 
@@ -46,9 +46,8 @@ Chủ dự án: **Pan**, sinh viên IT, xây dự án này để luyện kỹ n�
 ## Môi trường
 
 - **Local (WSL2 Ubuntu trên Windows, project ở `~/crypto-agent`)**: có Docker Compose stack đầy đủ (Postgres, Airflow, ChromaDB, MLflow), có `.env` và Telegram session.
-- **Cloud session**: KHÔNG có stack, KHÔNG có `.env`, KHÔNG có Telegram session, KHÔNG có khóa Binance, KHÔNG có GPU. Không cố khởi động docker-compose hay gọi API ngoài. Task cần những thứ đó thì dừng lại và ghi rõ trong nhật ký của nhánh: cần verify gì ở local, bằng lệnh nào.
-  - Context nội bộ (`docs/context/`, ghi chú ngày, nhật ký, bản chụp memory) KHÔNG có trên `main`; nó nằm ở nhánh `ctx` (chỉ tồn tại khi repo private). Giải nén RA NGOÀI repo, chỉ đọc: `git fetch origin ctx && mkdir -p /tmp/ctx && git archive origin/ctx docs crypto_agent_roadmap_v2.md | tar -x -C /tmp/ctx`. Đọc `/tmp/ctx/docs/context/12_memory_snapshot.md` (memory local) và file giao việc mới nhất `/tmp/ctx/docs/context/13_*.md`. KHÔNG `git restore`/`checkout` các file đó vào repo (sẽ bị `git add` nhầm).
-  - Mỗi việc 1 nhánh `cloud/<việc>` tách từ `main`, PUSH NHÁNH, **KHÔNG mở PR**: trang PR hiện công khai khi repo bật public (kèm nhật ký), còn nhánh xóa được. Nhật ký MỚI của cloud commit trên nhánh đó (hook bắt buộc); ghi "Cần verify ở local" + lệnh trong nhật ký. KHÔNG BAO GIỜ merge/PR từ `ctx`. Local squash-merge phần code vào `main`, giữ nhật ký ở đĩa.
+- **Cloud session**: KHÔNG có stack, KHÔNG có `.env`, KHÔNG có Telegram session, KHÔNG có khóa Binance, KHÔNG có GPU, và KHÔNG có context nội bộ (`docs/context/`, ghi chú ngày, nhật ký chỉ ở máy local). Không cố khởi động docker-compose hay gọi API ngoài. Task cần những thứ đó thì dừng lại, ghi rõ cần verify gì ở local, bằng lệnh nào.
+- **Repo `origin` (`panno1vn/crypto-agent`) là repo CÔNG KHAI.** Mọi nhánh, tag, PR push lên đều công khai. Không push nhánh, không mở PR khi Pan chưa cho phép. Không commit tài liệu nội bộ (`docs/context/`, `docs/GHI_CHU_NGAY*.md`, `docs/nhat-ky/`), dữ liệu Telegram, hay bộ câu kiểm chứng của bộ đánh giá.
 
 ## Cách làm việc với Pan (chi tiết ở `docs/context/10_working_with_pan.md`)
 
@@ -57,6 +56,6 @@ Chủ dự án: **Pan**, sinh viên IT, xây dự án này để luyện kỹ n�
 - Thiếu file nào để audit thì hỏi Pan, đừng đoán.
 - Mỗi phiên làm việc kết thúc bằng `docs/GHI_CHU_NGAYxx.md`: đã làm gì, quyết định gì, đi sai hướng ở đâu.
 
-## Trạng thái khi bàn giao (2026-10-06)
+## Trạng thái hiện tại
 
-Mốc cuối có tài liệu: **Ngày 28/70 (Review Tuần 4), 2026-08-19**. Sau đó Pan tạm dừng để học lại nền tảng (Docker, Postgres, SQLAlchemy, Airflow, RAG). Từ cuối tháng 8 đến nay không có ghi chép tiến độ. **Việc đầu tiên của phiên Claude Code đầu tiên là xác minh trạng thái thật**, theo checklist ở `docs/context/11_open_questions_to_verify.md`.
+Xem kế hoạch `docs/context/17_ke_hoach_23-11_den_28-02.md` và ghi chú ngày mới nhất (local). Ghi kết quả thật `v1.0` từ 2026-12-01 tới 2027-02-28.
