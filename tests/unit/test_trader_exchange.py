@@ -382,3 +382,66 @@ def test_fmt_khong_bao_gio_ra_dang_mu(d, s):
 def test_market_order_so_nho_khong_gui_dang_mu(bx, fc):
     bx.market_order("SOLUSDT", "BUY", D("1.2E-7"), "ca-1-7-in")
     assert fc.calls[-1][1]["quantity"] == "0.00000012"
+
+
+# ---- phân loại lỗi: từ chối (ExchangeError) vs không biết (ExchangeUnknown) ----
+
+HTML_502 = "<html>Bad Gateway</html>"
+
+
+class _Resp:  # thư viện đọc response.text khi body không phải JSON
+    def __init__(self, text):
+        self.text = text
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        BinanceAPIException(None, 503, json.dumps({"code": -1001, "msg": "x"})),
+        BinanceAPIException(_Resp(HTML_502), 502, HTML_502),  # code = 0
+        BinanceAPIException(None, 400, json.dumps({"code": -1007, "msg": "Timeout"})),
+        BinanceAPIException(None, 400, json.dumps({"code": -1006, "msg": "x"})),
+    ],
+    ids=["503", "502-html", "-1007", "-1006"],
+)
+def test_5xx_va_ma_khong_ro_ket_cuc_la_unknown(bx, fc, exc):
+    fc.raise_on["futures_create_algo_order"] = exc
+    with pytest.raises(X.ExchangeUnknown):
+        bx.place_close_algo("SOLUSDT", "BUY", X.STOP_MARKET, D("150"), "ca-1-7-sl")
+
+
+def test_body_khong_phai_json_la_unknown(bx, fc):
+    from binance.exceptions import BinanceRequestException
+
+    fc.raise_on["futures_create_order"] = BinanceRequestException("Invalid Response")
+    with pytest.raises(X.ExchangeUnknown):
+        bx.market_order("SOLUSDT", "SELL", D("1"), "ca-1-7-in")
+
+
+def test_timeout_requests_la_unknown_va_khong_lo_url(bx, fc):
+    import requests
+
+    url = "https://demo-fapi.binance.com/fapi/v1/algoOrder?signature=deadbeef"
+    fc.raise_on["futures_create_algo_order"] = requests.exceptions.ReadTimeout(url)
+    with pytest.raises(X.ExchangeUnknown) as ei:
+        bx.place_close_algo("SOLUSDT", "BUY", X.STOP_MARKET, D("150"), "ca-1-7-sl")
+    assert "signature" not in str(ei.value) and ei.value.what == "ReadTimeout"
+
+
+def test_4xx_co_ma_van_la_tu_choi(bx, fc):
+    fc.raise_on["futures_create_algo_order"] = api_err(-2021, "would trigger")
+    with pytest.raises(X.ExchangeError) as ei:
+        bx.place_close_algo("SOLUSDT", "BUY", X.STOP_MARKET, D("150"), "ca-1-7-sl")
+    assert ei.value.code == -2021
+
+
+def test_fake_unknown_applied_van_tao_lenh():
+    fx = X.FakeExchange(marks={"SOLUSDT": D("100")})
+    fx.fail_unknown("market_order", applied=True)
+    with pytest.raises(X.ExchangeUnknown):
+        fx.market_order("SOLUSDT", "SELL", D("1"), "a")
+    assert fx.get_order("SOLUSDT", "a").status == X.FILLED
+    fx.fail_unknown("market_order", applied=False)
+    with pytest.raises(X.ExchangeUnknown):
+        fx.market_order("SOLUSDT", "SELL", D("1"), "b")
+    assert fx.get_order("SOLUSDT", "b") is None

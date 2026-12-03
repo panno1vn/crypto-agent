@@ -23,8 +23,15 @@ Ba điều rút ra từ nguồn, quyết định thiết kế:
      ở /fapi/v1/order trả -4120). `closePosition=true` không đi cùng
      `quantity`/`reduceOnly`.
 
-Lỗi sàn → `ExchangeError(code, msg)`. Chỉ những mã đã biết là "không sao" mới được
-nuốt (vd -4046 "No need to change margin type"); mọi mã khác đi lên engine.
+Lỗi chia 2 lớp, vì một request đặt lệnh có 3 kết cục chứ không phải 2:
+  - `ExchangeError(code, msg)`: sàn TỪ CHỐI, có mã lỗi (HTTP 4xx). Lệnh chắc chắn
+    không được tạo. Chỉ những mã đã biết là "không sao" mới được nuốt (vd -4046
+    "No need to change margin type"); mọi mã khác đi lên engine.
+  - `ExchangeUnknown`: KHÔNG BIẾT lệnh có tới sàn không: timeout/mất kết nối
+    (`requests`), body không phải JSON (`BinanceRequestException`), HTTP 5xx, mã
+    -1006/-1007. Trang General Info của Binance: 5XX "the execution status is
+    UNKNOWN and could have been a success". Bên gọi phải tra lại theo client id
+    tự đặt trước khi đặt lại, không được coi là "đã từ chối".
 """
 
 from __future__ import annotations
@@ -44,6 +51,8 @@ NO_NEED_TO_CHANGE_MARGIN_TYPE = -4046
 NO_SUCH_ORDER = -2013
 ORDER_WOULD_IMMEDIATELY_TRIGGER = -2021
 STOP_ORDER_SWITCH_ALGO = -4120
+# Trang Error Codes: -1006 UNEXPECTED_RESP, -1007 TIMEOUT — "execution status unknown"
+EXECUTION_UNKNOWN_CODES = (-1006, -1007)
 
 STOP_MARKET = "STOP_MARKET"
 TAKE_PROFIT_MARKET = "TAKE_PROFIT_MARKET"
@@ -55,6 +64,15 @@ class ExchangeError(Exception):
         super().__init__(f"Binance {code}: {msg}")
         self.code = code
         self.msg = msg
+
+
+class ExchangeUnknown(Exception):
+    """Không biết request có tác dụng trên sàn hay chưa (xem docstring module).
+    `what` không chứa URL (URL có chữ ký của request)."""
+
+    def __init__(self, what: str):
+        super().__init__(f"Binance không rõ kết cục: {what}")
+        self.what = what
 
 
 def check_client_id(cid: str) -> str:
@@ -210,17 +228,31 @@ class BinanceExchange:
     """Bọc `binance.client.Client` (tạo bằng trader.keys.make_demo_client)."""
 
     def __init__(self, client):
-        from binance.exceptions import BinanceAPIException
+        from binance.exceptions import BinanceAPIException, BinanceRequestException
 
         self._c = client
         self._api_exc = BinanceAPIException
+        self._req_exc = BinanceRequestException
         self._filters: dict[str, SymbolFilters] = {}
 
     def _call(self, fn, **params):
+        import requests
+
         try:
             return fn(**params)
         except self._api_exc as e:
-            raise ExchangeError(int(e.code), str(e.message)) from None
+            # Body không phải JSON → thư viện để code = 0; JSON thiếu "code" → None.
+            code = int(e.code or 0)
+            if e.status_code >= 500 or code in EXECUTION_UNKNOWN_CODES:
+                raise ExchangeUnknown(
+                    f"HTTP {e.status_code} code={code}: {str(e.message)[:200]}"
+                ) from None
+            raise ExchangeError(code, str(e.message)) from None
+        except self._req_exc:
+            raise ExchangeUnknown("body không phải JSON") from None
+        except requests.exceptions.RequestException as e:
+            # Chỉ tên lớp: str(e) của requests có URL kèm chữ ký request.
+            raise ExchangeUnknown(type(e).__name__) from None
 
     def filters(self, symbol: str) -> SymbolFilters:
         if symbol not in self._filters:
@@ -349,7 +381,9 @@ class BinanceExchange:
 class FakeExchange:
     """Sàn trong bộ nhớ: lệnh MARKET khớp ngay ở mark (+ trượt giá tuỳ chọn);
     `set_mark()` kích hoạt SL/TP theo mark như sàn thật (workingType=MARK_PRICE).
-    `fail(method, code, times)` bắt lỗi N lần kế tiếp để test ca hỏng."""
+    `fail(method, code, times)` bắt lỗi N lần kế tiếp để test ca hỏng.
+    `fail_unknown(method, times, applied)`: ném ExchangeUnknown; applied=True thì
+    lệnh VẪN được thực hiện trên sàn trước khi ném (timeout sau khi sàn nhận)."""
 
     marks: dict[str, Decimal]
     wallet: Decimal = Decimal("1000")
@@ -360,6 +394,7 @@ class FakeExchange:
     _orders: dict[str, OrderState] = field(default_factory=dict)
     _algos: dict[str, AlgoOrder] = field(default_factory=dict)
     _fail: dict[str, list[int]] = field(default_factory=dict)
+    _unknown: dict[str, list[bool]] = field(default_factory=dict)
     _next_id: int = 1
     margin_type: dict[str, str] = field(default_factory=dict)
     leverage: dict[str, int] = field(default_factory=dict)
@@ -368,11 +403,25 @@ class FakeExchange:
     def fail(self, method: str, code: int, times: int = 1) -> None:
         self._fail.setdefault(method, []).extend([code] * times)
 
+    def fail_unknown(self, method: str, times: int = 1, applied: bool = False) -> None:
+        self._unknown.setdefault(method, []).extend([applied] * times)
+
     def _enter(self, method: str) -> None:
         self.calls.append(method)
         q = self._fail.get(method)
         if q:
             raise ExchangeError(q.pop(0), f"giả lập lỗi {method}")
+        u = self._unknown.get(method)
+        if u and not u[0]:
+            u.pop(0)
+            raise ExchangeUnknown(f"giả lập timeout {method} (chưa tới sàn)")
+
+    def _leave(self, method: str, result):
+        u = self._unknown.get(method)
+        if u and u[0]:
+            u.pop(0)
+            raise ExchangeUnknown(f"giả lập timeout {method} (sàn ĐÃ nhận)")
+        return result
 
     def _id(self) -> int:
         self._next_id += 1
@@ -442,7 +491,7 @@ class FakeExchange:
         px = self._fill(symbol, side, qty)
         st = OrderState(symbol, self._id(), client_id, side, FILLED, qty, px)
         self._orders[client_id] = st
-        return st
+        return self._leave("market_order", st)
 
     def get_order(self, symbol, client_id):
         self._enter("get_order")
@@ -473,7 +522,7 @@ class FakeExchange:
             symbol, self._id(), client_algo_id, side, order_type, trigger, "NEW", True
         )
         self._algos[client_algo_id] = a
-        return a
+        return self._leave("place_close_algo", a)
 
     def open_algos(self, symbol=None):
         self._enter("open_algos")

@@ -200,3 +200,86 @@ def test_sl_cung_id_da_huy_thi_dat_lai(fx):
     res2, _, _ = run(fx)
     assert "sl_found" not in kinds(res2) and "sl_placed" in kinds(res2)
     assert res2.sl.status == "NEW" and res2.sl.algo_id != res1.sl.algo_id
+
+
+# ---- kết cục "không biết" (timeout / 5xx): lệnh có thể đã tới sàn ----
+
+
+def _algos(fx, order_type):
+    return [a for a in fx.open_algos("SOLUSDT") if a.order_type == order_type]
+
+
+def test_sl_timeout_chua_toi_san_thi_dat_lai_duoc(fx):
+    fx.fail_unknown("place_close_algo", times=1, applied=False)
+    res, _, sleeps = run(fx)
+    assert res.status == E.OPEN
+    assert kinds(res).count("sl_unknown") == 1 and sleeps == [1.0]
+    assert len(_algos(fx, X.STOP_MARKET)) == 1
+
+
+def test_sl_timeout_san_da_nhan_thi_dung_lai_khong_dat_trung(fx):
+    fx.fail_unknown("place_close_algo", times=1, applied=True)
+    res, _, _ = run(fx)
+    assert res.status == E.OPEN
+    ks = kinds(res)
+    assert ks.index("sl_unknown") < ks.index("sl_found") and "sl_placed" not in ks
+    assert len(_algos(fx, X.STOP_MARKET)) == 1  # KHÔNG có SL thứ hai
+
+
+def test_sl_khong_ro_het_luot_thi_dong_khan_cap(fx):
+    fx.fail_unknown("place_close_algo", times=3, applied=False)
+    res, _, _ = run(fx)
+    assert res.status == E.EMERGENCY_CLOSED and fx.positions() == {}
+    assert kinds(res).count("sl_unknown") == 3
+
+
+def test_tra_sl_cung_timeout_van_khong_thoat_ra_ngoai(fx):
+    fx.fail_unknown("get_algo", times=3, applied=False)
+    res, _, _ = run(fx)  # không raise: entry đã khớp thì luôn ra một status
+    assert res.status == E.EMERGENCY_CLOSED and fx.positions() == {}
+
+
+def test_dong_khan_cap_khong_ro_thi_naked(fx):
+    fx.fail("place_close_algo", -1001, times=3)
+    inp = make_input()
+    dec = R.decide(inp)
+    real = fx.market_order
+
+    def market_order(*a, **k):
+        if k.get("reduce_only"):
+            raise X.ExchangeUnknown("ReadTimeout")
+        return real(*a, **k)
+
+    fx.market_order = market_order
+    res = E.open_position(fx, 1, inp, dec, clock=lambda: 0.0, sleep=lambda s: None)
+    assert res.status == E.NAKED and kinds(res)[-1] == "emergency_unknown"
+
+
+def test_entry_timeout_san_da_nhan_thi_khong_gui_lai(fx):
+    fx.fail_unknown("market_order", times=1, applied=True)
+    res, _, _ = run(fx)
+    assert res.status == E.OPEN and "entry_unknown" in kinds(res)
+    assert fx.calls.count("market_order") == 1
+    assert fx.positions()["SOLUSDT"].amt == D("-5")  # không gấp đôi
+
+
+def test_entry_timeout_chua_toi_san_thi_aborted_mang_events(fx):
+    fx.fail_unknown("market_order", times=1, applied=False)
+    inp = make_input()
+    with pytest.raises(E.OpenAborted, match="chưa FILLED") as ei:
+        E.open_position(fx, 1, inp, R.decide(inp), sleep=lambda s: None, fill_polls=2)
+    ks = [e.kind for e in ei.value.events]
+    assert ks == ["leverage_set", "entry_sent", "entry_unknown", "open_aborted"]
+    assert fx.positions() == {}
+    # chạy lại (lượt sau của vòng chạy) → đặt entry bằng cùng id, mở bình thường
+    res, _, _ = run(fx)
+    assert res.status == E.OPEN and fx.positions()["SOLUSDT"].amt == D("-5")
+
+
+def test_loi_truoc_entry_cung_mang_events_va_loi_goc(fx):
+    fx.fail_unknown("get_order", times=1, applied=False)
+    inp = make_input()
+    with pytest.raises(E.OpenAborted) as ei:
+        E.open_position(fx, 1, inp, R.decide(inp), sleep=lambda s: None)
+    assert isinstance(ei.value.__cause__, X.ExchangeUnknown)
+    assert [e.kind for e in ei.value.events] == ["leverage_set", "open_aborted"]
