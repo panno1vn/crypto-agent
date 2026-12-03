@@ -27,6 +27,8 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
+from decimal import Decimal
 from typing import Callable, Optional
 
 from data_pipeline.logger import get_logger
@@ -60,6 +62,7 @@ class CycleReport:
     entered: int = 0
     aborted_opens: int = 0
     abandoned: int = 0
+    snapshots: int = 0
     errors: list[str] = field(default_factory=list)
 
 
@@ -115,6 +118,22 @@ async def _open(sf, ex, w, inp, dec, *, clock, alert, open_kw, fresh: bool) -> b
     elif res.status == OPEN_NO_TP:
         alert(YELLOW, f"{tag}: mở có SL nhưng thiếu TP (đóng ở 72 giờ)")
     return False
+
+
+async def _maybe_snapshot(sf, ex, w, *, clock, report) -> None:
+    """Ảnh chụp số dư mỗi giờ (file 19 §9: đường số dư, drawdown). Mốc lấy từ
+    DB (lần chụp cuối) nên khởi động lại không mất nhịp, không cần trạng thái."""
+    async with sf() as s:
+        last = await store.last_snapshot_ts(s, w.id)
+    now_ts = clock()
+    if last is not None and int(now_ts // 3600) <= int(last // 3600):
+        return
+    bal = await asyncio.to_thread(ex.balance)
+    positions = await asyncio.to_thread(ex.positions)
+    unreal = sum((p.unrealized for p in positions.values()), Decimal(0))
+    async with sf() as s:
+        await store.record_balance(s, w.id, bal, unreal, ts=now_ts)
+    report.snapshots += 1
 
 
 async def _resume(sf, ex, w, o, *, clock, alert, open_kw, report) -> bool:
@@ -177,6 +196,7 @@ async def _run_wallet(sf, w, *, strategy_version, make_exchange, alert, clock, s
         await store.record_events(s, w.id, None, TRADER_VERSION, rep.wallet_events)
     for level, msg in rep.alerts:
         alert(level, f"ví {w.name}: {msg}")
+    await _maybe_snapshot(sf, ex, w, clock=clock, report=report)
     if not w.autotrade:
         return
 
@@ -213,7 +233,9 @@ async def run_once(
     clock: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
     open_kw: Optional[dict] = None,
+    started_at: Optional[datetime] = None,
 ) -> CycleReport:
+    """started_at (lúc tiến trình khởi động) có → ghi nhịp bot_heartbeat cuối vòng."""
     report = CycleReport()
     open_kw = {"sleep": sleep, **(open_kw or {})}
     async with sf() as s:
@@ -229,6 +251,14 @@ async def run_once(
             logger.error(f"[TRADER] ví {w.name}: vòng lỗi", exc_info=True)
             report.errors.append(f"{w.name}: {type(e).__name__}")
             alert(RED, f"ví {w.name}: vòng lỗi {type(e).__name__} (xem log trader)")
+    if started_at is not None:
+        async with sf() as s:
+            await store.record_heartbeat(
+                s,
+                started_at=started_at,
+                now=store.ts_to_naive_utc(clock()),
+                error=report.errors[0] if report.errors else None,
+            )
     return report
 
 
@@ -299,15 +329,23 @@ async def main_async() -> None:
     for w in wallets:
         await asyncio.to_thread(preflight, factory(w), BOT_COINS)
         logger.info(f"[TRADER] preflight ví {w.name} (…{w.key_tail}) ĐẠT")
+    started_at = store.ts_to_naive_utc(time.time())
     while True:
         t0 = time.monotonic()
-        rep = await run_once(
-            sf,
-            strategy_version=settings.strategy_version,
-            make_exchange=factory,
-            alert=alert,
-        )
-        logger.info(f"[TRADER] vòng: {rep}")
+        try:
+            rep = await run_once(
+                sf,
+                strategy_version=settings.strategy_version,
+                make_exchange=factory,
+                alert=alert,
+                started_at=started_at,
+            )
+            logger.info(f"[TRADER] vòng: {rep}")
+        except Exception as e:
+            # vd DB chập chờn: báo + lượt sau thử lại; nhịp không được ghi nên
+            # dag_monitor tự đỏ nếu kéo dài.
+            logger.error("[TRADER] vòng lỗi ngoài ví", exc_info=True)
+            alert(RED, f"vòng lỗi {type(e).__name__} (xem log trader)")
         await asyncio.sleep(max(1.0, TICK_S - (time.monotonic() - t0)))
 
 

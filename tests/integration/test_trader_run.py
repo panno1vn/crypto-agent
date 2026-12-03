@@ -282,3 +282,49 @@ async def test_vi_tat_khong_con_vi_the_thi_khong_chay(db_session, sf):
     await _wallet(db_session, on=False)
     rep = await cycle(sf, {}, Clock(T), [])  # make_exchange không được gọi
     assert rep.wallets == 0
+
+
+@pytest.mark.asyncio
+async def test_chup_so_du_moi_gio_va_ghi_nhip(db_session, sf):
+    wid = await _wallet(db_session)
+    await _signal(db_session)
+    fx, clock = _fx(), Clock(T)
+    started = datetime(2025, 12, 3, 9, 0)
+
+    r1 = await cycle(sf, {wid: fx}, clock, [], started_at=started)
+    clock.t += 50 * 60  # 09:55, cùng giờ với lần chụp 09:05
+    r2 = await cycle(sf, {wid: fx}, clock, [], started_at=started)
+    assert (r1.snapshots, r2.snapshots) == (1, 0)
+    clock.t += 5 * 60 + 30  # 10:00:30: mới cách 5 phút nhưng đã sang giờ mới
+    fx.set_mark("SOLUSDT", D("99"))  # short 5 @100 → lãi chưa chốt +5
+    r3 = await cycle(sf, {wid: fx}, clock, [], started_at=started)
+    assert r3.snapshots == 1
+    snaps = (
+        (await db_session.execute(select(M.TraderBalanceSnapshot).order_by(M.TraderBalanceSnapshot.ts)))
+        .scalars()
+        .all()
+    )  # fmt: skip
+    assert [x.unrealized_pnl for x in snaps] == [D("0"), D("5")]
+
+    hb = (
+        await db_session.execute(
+            select(M.BotHeartbeat).where(M.BotHeartbeat.name == M.BOT_HEARTBEAT_TRADER)
+        )
+    ).scalar_one()
+    assert hb.started_at == started and hb.last_ok_at == hb.beat_at
+
+
+@pytest.mark.asyncio
+async def test_vong_co_vi_loi_thi_nhip_ghi_loi(db_session, sf):
+    wid = await _wallet(db_session)
+
+    def make(w):
+        raise RuntimeError("x")
+
+    await RUN.run_once(
+        sf, strategy_version="v1.0", make_exchange=make, alert=lambda *a: None,
+        clock=Clock(T), sleep=lambda s: None, started_at=datetime(2025, 12, 3, 9),
+    )  # fmt: skip
+    hb = (await db_session.execute(select(M.BotHeartbeat))).scalar_one()
+    assert hb.last_ok_at is None and hb.last_error == "cong-khai: RuntimeError"
+    assert wid

@@ -232,3 +232,37 @@ def test_epoch_tu_choi_aware():
         m._epoch(datetime.now(timezone.utc))
     assert m._epoch(datetime(1970, 1, 1, 1)) == 3600.0
     assert time.time() > 0
+
+
+@pytest.mark.asyncio
+async def test_trader_nhip(factory):
+    """check_trader (B9): CHƯA nối vào dag_monitor (nối khi deploy trader)."""
+    from trader import store as S
+
+    async with factory() as s:
+        r = await m.check_trader(s, NOW)
+        assert not r.ok and "chưa có nhịp" in r.detail
+        await S.record_heartbeat(
+            s, started_at=NOW - timedelta(hours=1), now=NOW - timedelta(minutes=1),
+            error=None,
+        )  # fmt: skip
+        assert (await m.check_trader(s, NOW)).ok
+        r = await m.check_trader(s, NOW + timedelta(minutes=6))
+        assert not r.ok and "trader chết" in r.detail
+        for k in range(6):  # 6 vòng lỗi liên tiếp, nhịp vẫn tươi
+            await S.record_heartbeat(
+                s, started_at=NOW, now=NOW + timedelta(minutes=k), error="KeyError"
+            )
+        r = await m.check_trader(s, NOW + timedelta(minutes=5))
+        assert not r.ok and "lỗi liên tục (KeyError)" in r.detail
+        # không đụng dòng nhịp của bot
+        assert (await m.check_bot(s, NOW)).detail.startswith("chưa có nhịp")
+
+
+def test_check_trader_chua_noi_vao_dag_monitor():
+    """Nối sớm = đỏ giả trên Airflow local/server khi trader chưa chạy. Test này
+    phải ĐỔI khi deploy trader (file 19 §11), để việc nối là quyết định có chủ ý."""
+    from pathlib import Path
+
+    dag = (Path(__file__).resolve().parents[2] / "dags" / "dag_monitor.py").read_text()
+    assert "check_trader" not in dag

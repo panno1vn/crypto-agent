@@ -457,6 +457,8 @@ class BotPushCursor(Base):
 # Tên dòng nhịp của vòng đẩy tin — bot ghi, dag_monitor đọc. Để ở đây vì cả
 # hai đều import models (Airflow không import được bot/: kéo python-telegram-bot).
 BOT_HEARTBEAT_PUSH = "push"
+# Nhịp của vòng trader testnet (trader/run.py, B9); cùng bảng, dòng riêng.
+BOT_HEARTBEAT_TRADER = "trader"
 
 
 class BotHeartbeat(Base):

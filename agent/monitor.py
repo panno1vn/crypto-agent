@@ -20,6 +20,7 @@ from agent.alerting import alert_config, send_alert  # noqa: F401
 from data_pipeline.logger import get_logger
 from data_pipeline.models import (
     BOT_HEARTBEAT_PUSH,
+    BOT_HEARTBEAT_TRADER,
     Advisory,
     BotHeartbeat,
     LedgerDay,
@@ -282,6 +283,38 @@ async def check_bot(session, now: datetime) -> CheckResult:
         return CheckResult("bot", False, "; ".join(problems))
     return CheckResult(
         "bot", True, f"nhịp {hb.beat_at:%H:%M} UTC, chạy từ {hb.started_at:%d/%m %H:%M}"
+    )
+
+
+TRADER_BEAT_MAX_AGE = timedelta(minutes=5)  # vòng trader 60 s → lỡ 5 vòng
+
+
+async def check_trader(session, now: datetime) -> CheckResult:
+    """Nhịp vòng trader testnet (B9). CHƯA nối vào dags/dag_monitor.py: nối ở bước
+    deploy trader (file 19 §11), vì chưa có dòng nhịp = ĐỎ (giống check_bot) và
+    trader chưa chạy ở đâu cố định; nối sớm thì báo đỏ giả mỗi lượt đổi trạng thái."""
+    hb = (
+        await session.execute(
+            select(BotHeartbeat).where(BotHeartbeat.name == BOT_HEARTBEAT_TRADER)
+        )
+    ).scalar_one_or_none()
+    if hb is None:
+        return CheckResult("trader", False, "chưa có nhịp: trader chưa chạy")
+    if now - hb.beat_at > TRADER_BEAT_MAX_AGE:
+        return CheckResult(
+            "trader",
+            False,
+            f"nhịp cuối {hb.beat_at:%Y-%m-%d %H:%M} UTC: trader chết hoặc không tới được DB",
+        )
+    if hb.last_ok_at is None or hb.beat_at - hb.last_ok_at > TRADER_BEAT_MAX_AGE:
+        ok_at = "chưa có" if hb.last_ok_at is None else f"{hb.last_ok_at:%H:%M} UTC"
+        return CheckResult(
+            "trader", False, f"vòng lỗi liên tục ({hb.last_error}), ok cuối {ok_at}"
+        )
+    return CheckResult(
+        "trader",
+        True,
+        f"nhịp {hb.beat_at:%H:%M} UTC, chạy từ {hb.started_at:%d/%m %H:%M}",
     )
 
 

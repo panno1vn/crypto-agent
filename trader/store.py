@@ -33,10 +33,12 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Iterable, Optional
 
-from sqlalchemy import and_, exists, insert, select, update
+from sqlalchemy import and_, exists, func, insert, select, update
 
 from data_pipeline.models import (
+    BOT_HEARTBEAT_TRADER,
     Advisory,
+    BotHeartbeat,
     SignalLog,
     TraderBalanceSnapshot,
     TraderEvent,
@@ -590,6 +592,34 @@ async def record_balance(
             unrealized_pnl=unrealized_pnl,
         )
     )
+    await session.commit()
+
+
+async def last_snapshot_ts(session, wallet_id: int) -> Optional[float]:
+    return (
+        await session.execute(
+            select(func.max(TraderBalanceSnapshot.ts)).where(
+                TraderBalanceSnapshot.wallet_id == wallet_id
+            )
+        )
+    ).scalar_one()
+
+
+async def record_heartbeat(
+    session, *, started_at: datetime, now: datetime, error: Optional[str]
+) -> None:
+    """Nhịp vòng trader (bot_heartbeat, dòng BOT_HEARTBEAT_TRADER), cùng ngữ
+    nghĩa với bot: error=None là vòng chạy hết không lỗi. CHỈ tên lớp lỗi."""
+    row = await session.get(BotHeartbeat, BOT_HEARTBEAT_TRADER)
+    if row is None:
+        row = BotHeartbeat(name=BOT_HEARTBEAT_TRADER, failed_sends=0)
+        session.add(row)
+    row.started_at = started_at
+    row.beat_at = now
+    if error is None:
+        row.last_ok_at = now
+    else:
+        row.last_error = error[:100]
     await session.commit()
 
 
