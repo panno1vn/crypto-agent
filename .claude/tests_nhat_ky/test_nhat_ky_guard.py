@@ -239,3 +239,65 @@ def test_danh_sach_dai_bi_cat_gon(tracked):
     text = pending_text(hook("stop", tracked))
     assert "và 5 file khác" in text
     assert len(text) < 10_000
+
+
+# --- Worktree phụ (3/12): nhật ký nội bộ là file untracked ở worktree chính ---
+
+
+@pytest.fixture
+def wt(tracked, tmp_path):
+    """Worktree phụ của `tracked` (đã có mốc riêng). Trả (worktree chính, worktree phụ)."""
+    w = tmp_path / "wt"
+    git(tracked, "worktree", "add", "-q", "-b", "nhanh-phu", str(w))
+    out = hook("stop", w)
+    assert "khởi tạo mốc" in out["systemMessage"]
+    return tracked, w
+
+
+def test_worktree_phu_nhat_ky_o_worktree_chinh_duoc_tinh(wt):
+    chinh, phu = wt
+    (phu / "rag" / "config.py").write_text("A = 2\n")
+    assert not (phu / "docs" / "nhat-ky").exists()  # đúng bố cục thật
+    write_journal(chinh, "2026-12-03_bug_x.md", "Sửa `rag/config.py` trên nhánh phụ")
+    assert hook("stop", phu) == {}
+    assert hook("stop", phu) == {}  # đã xác nhận
+
+
+def test_worktree_phu_khong_ai_ghi_thi_van_bi_nhac(wt):
+    chinh, phu = wt
+    (phu / "rag" / "config.py").write_text("A = 2\n")
+    write_journal(chinh, "2026-12-03_x.md", "Việc khác hoàn toàn")
+    assert "rag/config.py" in pending_text(hook("stop", phu))
+
+
+def test_worktree_phu_nhat_ky_cua_chinh_no_cung_duoc_tinh(wt):
+    _chinh, phu = wt
+    (phu / "rag" / "config.py").write_text("A = 2\n")
+    write_journal(phu, "2026-12-03_x.md", "Sửa rag/config.py")
+    assert hook("stop", phu) == {}
+
+
+def test_worktree_phu_nhat_ky_chinh_da_xac_nhan_khong_che_thay_doi_moi(wt):
+    chinh, phu = wt
+    write_journal(chinh, "2026-12-03_x.md", "Sẽ sửa rag/config.py")
+    assert hook("stop", phu) == {}  # lượt 1: xác nhận, chưa sửa gì
+    (phu / "rag" / "config.py").write_text("A = 2\n")
+    assert "rag/config.py" in pending_text(hook("stop", phu))
+
+
+def test_worktree_chinh_khong_doc_nhat_ky_hay_file_cua_worktree_phu(wt):
+    chinh, phu = wt
+    (chinh / "rag" / "config.py").write_text("A = 3\n")
+    write_journal(phu, "2026-12-03_x.md", "Sửa rag/config.py")
+    assert "rag/config.py" in pending_text(hook("stop", chinh))
+
+
+def test_worktree_cua_repo_bare_thi_canh_bao_khong_doan(repo, tmp_path):
+    bare = tmp_path / "bare.git"
+    git(tmp_path, "clone", "-q", "--bare", str(repo), str(bare))
+    w = tmp_path / "wt-bare"
+    git(bare, "worktree", "add", "-q", "-b", "nhanh-phu", str(w))
+    out = hook("stop", w)
+    assert "nhat_ky_guard lỗi" in out["systemMessage"]
+    assert "bare" in out["systemMessage"]
+    assert "KHÔNG được kiểm tra" in out["systemMessage"]

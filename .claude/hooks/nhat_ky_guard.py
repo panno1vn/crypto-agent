@@ -21,6 +21,10 @@ Cơ chế:
     hiện trong nội dung một file nhật ký đã tạo/sửa kể từ lần xác nhận trước.
   - Trạng thái lưu ở <git-dir>/nhat-ky-guard.json: theo từng working tree, không bị
     commit, sống qua reboot. Thay đổi chưa ghi KHÔNG được tha khi sang phiên mới.
+  - Worktree phụ (`git worktree add`): file thay đổi tính theo worktree đó, nhưng nhật ký
+    đọc từ CẢ docs/nhat-ky/ của worktree đó LẪN của worktree chính. Nhật ký nội bộ là file
+    untracked ở worktree chính nên không có trong worktree phụ (3/12: 6 file worktree bị
+    báo thiếu dù đã có nhật ký ở repo gốc).
 
 Fail loudly: lỗi nội bộ không được làm treo phiên làm việc, nhưng luôn hiện cảnh báo cho
 Pan (systemMessage) rằng nhật ký KHÔNG được kiểm tra. Không có nhánh nào im lặng bỏ qua.
@@ -37,6 +41,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 JOURNAL_DIR = "docs/nhat-ky/"
+# Khoá ảnh chụp cho nhật ký nằm ở worktree chính khi đang chạy trong worktree phụ. Không
+# trùng được với đường dẫn thật trong repo (đường dẫn git không bắt đầu bằng "@worktree-chinh/").
+MAIN_WT_PREFIX = "@worktree-chinh/"
 STATE_FILE = "nhat-ky-guard.json"
 LOG_FILE = "nhat-ky-guard.log"
 STATE_VERSION = 1
@@ -87,9 +94,23 @@ def find_repo(start: str) -> tuple[Path, Path]:
     return Path(top), Path(gitdir)
 
 
-def snapshot(root: Path) -> tuple[dict[str, str], dict[str, str]]:
-    """Ảnh chụp nội dung: (file thường, file nhật ký). Giá trị là git blob hash hoặc DELETED."""
-    listing = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+def main_worktree_root(root: Path, gitdir: Path) -> Path | None:
+    """Gốc worktree chính nếu `root` là worktree phụ; None nếu `root` chính là worktree chính."""
+    common = Path(
+        git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+    ).resolve()
+    if common == gitdir.resolve():
+        return None
+    if common.name != ".git" or not common.parent.is_dir():
+        raise GuardError(
+            f"worktree phụ có git-common-dir {common} không ở dạng <gốc>/.git (repo bare?): "
+            "không biết docs/nhat-ky/ của worktree chính nằm đâu"
+        )
+    return common.parent
+
+
+def _hash_listing(root: Path, listing: str) -> dict[str, str]:
+    """{đường dẫn: git blob hash hoặc nhãn} cho danh sách `git ls-files -z`."""
     paths = sorted({p for p in listing.split("\0") if p})
     result: dict[str, str] = {}
     to_hash: list[str] = []
@@ -116,6 +137,13 @@ def snapshot(root: Path) -> tuple[dict[str, str], dict[str, str]]:
                 f"git hash-object trả {len(hashes)} hash cho {len(to_hash)} file"
             )
         result.update(zip(to_hash, hashes))
+    return result
+
+
+def snapshot(root: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """Ảnh chụp nội dung: (file thường, file nhật ký). Giá trị là git blob hash hoặc DELETED."""
+    listing = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    result = _hash_listing(root, listing)
     main = {p: h for p, h in result.items() if not p.startswith(JOURNAL_DIR)}
     journal = {p: h for p, h in result.items() if p.startswith(JOURNAL_DIR)}
     return main, journal
@@ -137,10 +165,32 @@ def is_mentioned(path: str, text: str) -> bool:
     return False
 
 
-def read_journals(root: Path, paths: list[str]) -> str:
+def snapshot_main_journal(main_root: Path) -> dict[str, str]:
+    """Nhật ký của worktree chính, khoá có tiền tố MAIN_WT_PREFIX."""
+    listing = git(
+        main_root,
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--",
+        JOURNAL_DIR,
+    )
+    return {MAIN_WT_PREFIX + p: h for p, h in _hash_listing(main_root, listing).items()}
+
+
+def read_journals(root: Path, paths: list[str], main_root: Path | None = None) -> str:
     chunks = []
     for p in paths:
-        f = root / p
+        if p.startswith(MAIN_WT_PREFIX):
+            if main_root is None:
+                raise GuardError(
+                    f"nhật ký {p} thuộc worktree chính nhưng không tìm thấy nó"
+                )
+            f = main_root / p[len(MAIN_WT_PREFIX) :]
+        else:
+            f = root / p
         if f.is_file():
             try:
                 chunks.append(f.read_text(encoding="utf-8", errors="replace"))
@@ -196,6 +246,9 @@ def save_state(
 def evaluate(root: Path, gitdir: Path):
     """Trả (state hoặc None, ảnh chụp file thường, ảnh chụp nhật ký, danh sách tồn đọng)."""
     cur_main, cur_journal = snapshot(root)
+    main_root = main_worktree_root(root, gitdir)
+    if main_root is not None:
+        cur_journal.update(snapshot_main_journal(main_root))
     state = load_state(gitdir)
     if state is None:
         return None, cur_main, cur_journal, []
@@ -203,7 +256,7 @@ def evaluate(root: Path, gitdir: Path):
     if not changed:
         return state, cur_main, cur_journal, []
     touched = changed_paths(state["journal"], cur_journal)
-    text = read_journals(root, touched)
+    text = read_journals(root, touched, main_root)
     pending = [p for p in changed if not is_mentioned(p, text)]
     return state, cur_main, cur_journal, pending
 
