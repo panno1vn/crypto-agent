@@ -80,7 +80,8 @@ def test_horizon_bang_evaluator():
 def test_khong_co_gi_sai_thi_khong_doi_gi(fx):
     rep = run(fx, [trade()])
     assert rep.updates == [] and rep.alerts == []
-    assert rep.wallet_events[-1].kind == "reconcile_done"
+    assert rep.wallet_events == []  # không ghi rác mỗi phút vào bảng bằng chứng
+    assert (rep.checked_ts, rep.n_positions, rep.n_algos) == (T0 + 60, 1, 2)
 
 
 def test_sl_khop_thi_closed_sl_va_huy_tp_mo_coi(fx):

@@ -41,6 +41,7 @@ from data_pipeline.models import (
     TraderBalanceSnapshot,
     TraderEvent,
     TraderTrade,
+    TraderWallet,
 )
 from trader import engine
 from trader.exchange import Balance
@@ -49,6 +50,9 @@ from trader.rules import ENTER, SKIP, Decision, DecisionInput, SignalIn
 OPENING = "opening"
 SKIPPED = "skipped"
 CLOSED = "closed"
+ABORTED = "aborted"
+EV_AUTOTRADE_ON = "autotrade_on"
+EV_AUTOTRADE_OFF = "autotrade_off"
 # Vị thế còn trên sàn theo DB (đối soát duyệt những dòng này).
 LIVE_STATUSES = (OPENING, engine.OPEN, engine.OPEN_NO_TP, engine.NAKED)
 
@@ -280,13 +284,18 @@ async def record_open_result(
     return status
 
 
-async def opening_trades(
-    session, wallet_id: int
-) -> list[tuple[DecisionInput, Decision]]:
-    """Dòng kẹt ở `opening` (bot chết giữa lúc mở) + ĐÚNG đầu vào/quyết định đã
-    ghi, để chạy lại open_position mà không quyết lại."""
+@dataclass(frozen=True)
+class OpeningTrade:
+    inp: DecisionInput
+    decision: Decision
+    decided_ts: float  # ts của event decision: gốc của cửa sổ thử lại
+
+
+async def opening_trades(session, wallet_id: int) -> list[OpeningTrade]:
+    """Dòng kẹt ở `opening` (bot chết / OpenAborted giữa lúc mở) + ĐÚNG đầu
+    vào/quyết định đã ghi, để chạy lại open_position mà không quyết lại."""
     res = await session.execute(
-        select(TraderEvent.data)
+        select(TraderEvent.data, TraderEvent.ts)
         .join(
             TraderTrade,
             and_(
@@ -301,11 +310,33 @@ async def opening_trades(
         )
         .order_by(TraderTrade.id)
     )
-    out = []
-    for (data,) in res.all():
-        inp = DecisionInput.from_json_dict(data["input"])
-        out.append((inp, decision_from_json_dict(data["decision"])))
-    return out
+    return [
+        OpeningTrade(
+            DecisionInput.from_json_dict(data["input"]),
+            Decision.from_json_dict(data["decision"]),
+            ts,
+        )
+        for data, ts in res.all()
+    ]
+
+
+async def abandon_opening(
+    session,
+    wallet_id: int,
+    signal_id: int,
+    trader_version: str,
+    events: Iterable[engine.Event],
+) -> None:
+    """opening → aborted (entry không khớp sau cửa sổ thử lại) + events."""
+    await _transition(
+        session,
+        wallet_id,
+        signal_id,
+        trader_version,
+        OPENING,
+        {"status": ABORTED},
+        events,
+    )
 
 
 def decision_from_json_dict(d: dict) -> Decision:
@@ -373,6 +404,14 @@ async def apply_trade_update(
     cùng transaction. Dòng đã đổi trạng thái bởi ai khác → RuntimeError."""
     if from_status not in LIVE_STATUSES or from_status == OPENING:
         raise ValueError(f"đối soát không chuyển từ trạng thái {from_status!r}")
+    await _transition(
+        session, wallet_id, signal_id, trader_version, from_status, values, events
+    )
+
+
+async def _transition(
+    session, wallet_id, signal_id, trader_version, from_status, values, events
+) -> None:
     rows = [
         dict(
             wallet_id=wallet_id,
@@ -405,6 +444,82 @@ async def apply_trade_update(
     except Exception:
         await session.rollback()
         raise
+
+
+# ---------------------------------------------------------------- ví
+
+
+async def wallets_to_run(session) -> list[TraderWallet]:
+    """Ví bật auto-trade, HOẶC còn dòng sống: tắt auto-trade không đóng vị thế
+    (file 19 §6), nên vẫn phải đối soát tới khi vị thế kết thúc."""
+    has_live = exists().where(
+        and_(
+            TraderTrade.wallet_id == TraderWallet.id,
+            TraderTrade.status.in_(LIVE_STATUSES),
+        )
+    )
+    res = await session.execute(
+        select(TraderWallet)
+        .where((TraderWallet.autotrade.is_(True)) | has_live)
+        .order_by(TraderWallet.id)
+    )
+    return list(res.scalars())
+
+
+async def set_autotrade(
+    session,
+    wallet_id: int,
+    on: bool,
+    *,
+    reason: str,
+    trader_version: str,
+    ts: Optional[float] = None,
+) -> None:
+    """Bật/tắt + event autotrade_on/off (mốc C1) trong cùng transaction."""
+    ts = time.time() if ts is None else ts
+    try:
+        upd = await session.execute(
+            update(TraderWallet)
+            .where(TraderWallet.id == wallet_id)
+            .values(autotrade=on, disabled_reason=None if on else reason)
+        )
+        if upd.rowcount != 1:
+            raise RuntimeError(f"không có ví id={wallet_id}")
+        await session.execute(
+            insert(TraderEvent).values(
+                wallet_id=wallet_id,
+                signal_id=None,
+                trader_version=trader_version,
+                kind=EV_AUTOTRADE_ON if on else EV_AUTOTRADE_OFF,
+                ts=ts,
+                data={"reason": reason},
+            )
+        )
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        raise
+
+
+async def autotrade_since(session, wallet_id: int) -> datetime:
+    """Mốc C1: lần bật auto-trade gần nhất (naive UTC). Ví bật mà không có event
+    bật → RuntimeError (bật bằng UPDATE tay, không qua set_autotrade): không
+    lấy mặc định, vì mốc sai làm C1 đếm sai."""
+    ts = (
+        await session.execute(
+            select(TraderEvent.ts)
+            .where(
+                TraderEvent.wallet_id == wallet_id, TraderEvent.kind == EV_AUTOTRADE_ON
+            )
+            .order_by(TraderEvent.ts.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if ts is None:
+        raise RuntimeError(
+            f"ví {wallet_id}: không có event {EV_AUTOTRADE_ON} (bật bằng trader.vi)"
+        )
+    return ts_to_naive_utc(ts)
 
 
 async def record_balance(

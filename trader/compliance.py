@@ -143,6 +143,17 @@ def check_trade(
 
     filled = _first(events, "entry_filled")
     if filled is None:
+        if status == "aborted":
+            # Quyết định vào lệnh mà không thực thi được: thất bại của trader,
+            # không phải "chưa áp dụng".
+            n = sum(1 for e in events if e.kind == "open_aborted")
+            c3 = Check(
+                "C3",
+                False,
+                f"quyết định vào lệnh nhưng entry không khớp, bỏ (aborted) sau {n} lần thử",
+            )
+            why = "aborted"
+            return Ticket(signal_id, (c2, c3) + tuple(_na(c, why) for c in CODES[3:]))
         why = "entry chưa khớp"
         return Ticket(signal_id, (c2,) + tuple(_na(c, why) for c in CODES[2:]))
 

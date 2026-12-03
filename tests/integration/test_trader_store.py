@@ -344,15 +344,15 @@ async def test_opening_trades_tra_dung_dau_vao_da_ghi(db_session):
     pend = await S.undecided_signals(db_session, wid, "v1.0", AS_OF)
     inp0 = _input(pend[0].signal)
     dec0 = R.decide(inp0)
-    await S.record_decision(db_session, wid, inp0, dec0)  # chết sau bước này
+    await S.record_decision(db_session, wid, inp0, dec0, ts=1234.5)  # chết sau bước này
     inp1 = _input(pend[1].signal, now=AS_OF + timedelta(hours=3))
     await S.record_decision(db_session, wid, inp1, R.decide(inp1))  # skip
 
     got = await S.opening_trades(db_session, wid)
 
-    assert got == [(inp0, dec0)]
+    assert got == [S.OpeningTrade(inp0, dec0, 1234.5)]
     # chạy lại bằng đúng bản ghi → mở được, chuyển trạng thái
-    res = _open(_fx(), wid, *got[0])
+    res = _open(_fx(), wid, got[0].inp, got[0].decision)
     await S.record_open_result(db_session, wid, inp0.signal.signal_id, "t1", res)
     assert await S.opening_trades(db_session, wid) == []
 

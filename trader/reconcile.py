@@ -73,6 +73,9 @@ class ReconcileReport:
     updates: list[TradeUpdate] = field(default_factory=list)
     wallet_events: list[Event] = field(default_factory=list)
     alerts: list[tuple[str, str]] = field(default_factory=list)  # (mức, nội dung)
+    checked_ts: Optional[float] = None
+    n_positions: int = 0
+    n_algos: int = 0
 
     def alert(self, level: str, msg: str) -> None:
         self.alerts.append((level, msg))
@@ -172,13 +175,11 @@ def reconcile_wallet(
         and a.status == ALGO_NEW
     ]
     _cancel_left(ex, orphans, wallet_ev)
-    wallet_ev(
-        "reconcile_done",
-        live=len(trades),
-        positions=len(positions),
-        algos=len(algos),
-        now_ts=now_ts,
-    )
+    # Không ghi event "xong" mỗi phút (1440 dòng/ngày vô nghĩa trong bảng bằng
+    # chứng append-only): số liệu nằm ở báo cáo, vòng chạy dùng cho nhịp.
+    rep.checked_ts = now_ts
+    rep.n_positions = len(positions)
+    rep.n_algos = len(algos)
     return rep
 
 

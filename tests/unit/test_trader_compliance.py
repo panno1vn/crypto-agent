@@ -294,3 +294,21 @@ def test_compliance_khong_keo_theo_db():
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     )
     assert out.stdout.strip() == "False"
+
+
+def test_aborted_la_truot_khong_phai_chua_ap_dung():
+    fx = X.FakeExchange(
+        marks={"SOLUSDT": D("100")}, filters_by_symbol={"SOLUSDT": FILT}
+    )
+    fx.fail_unknown("market_order", applied=False)
+    inp = _inp()
+    dec = R.decide(inp)
+    with pytest.raises(E.OpenAborted) as ei:
+        E.open_position(
+            fx, 1, inp, dec, clock=lambda: T0, sleep=lambda s: None, fill_polls=1
+        )
+    ev = [_decision_event(inp, dec)] + ei.value.events
+    assert ticket(ev, status="opening")["C3"].ok is None  # còn đang thử lại
+    t = K.check_trade(7, ev, status="aborted", exit_reason=None)
+    assert t.by_code()["C3"].ok is False and not t.passed
+    assert "sau 1 lần thử" in t.by_code()["C3"].detail
