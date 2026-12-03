@@ -449,6 +449,57 @@ async def _transition(
 # ---------------------------------------------------------------- ví
 
 
+async def add_wallet(
+    session,
+    *,
+    name: str,
+    api_key_enc: str,
+    private_key_enc: str,
+    key_tail: str,
+    is_public: bool,
+    created_at: datetime,
+) -> int:
+    """Ví mới luôn TẮT auto-trade (bật riêng qua set_autotrade để có event mốc)."""
+    try:
+        wid = (
+            await session.execute(
+                insert(TraderWallet)
+                .values(
+                    name=name,
+                    api_key_enc=api_key_enc,
+                    private_key_enc=private_key_enc,
+                    key_tail=key_tail,
+                    is_public=is_public,
+                    autotrade=False,
+                    created_at=created_at,
+                )
+                .returning(TraderWallet.id)
+            )
+        ).scalar_one()
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        raise
+    return wid
+
+
+async def wallet_by_name(session, name: str) -> TraderWallet:
+    w = (
+        await session.execute(select(TraderWallet).where(TraderWallet.name == name))
+    ).scalar_one_or_none()
+    if w is None:
+        raise LookupError(f"không có ví tên {name!r}")
+    return w
+
+
+async def all_wallets(session) -> list[TraderWallet]:
+    return list(
+        (
+            await session.execute(select(TraderWallet).order_by(TraderWallet.id))
+        ).scalars()
+    )
+
+
 async def wallets_to_run(session) -> list[TraderWallet]:
     """Ví bật auto-trade, HOẶC còn dòng sống: tắt auto-trade không đóng vị thế
     (file 19 §6), nên vẫn phải đối soát tới khi vị thế kết thúc."""
