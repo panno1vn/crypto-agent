@@ -131,22 +131,42 @@ def main() -> int:
     }
     for k, v in checks.items():
         print(f"  [{'ĐẠT' if v else 'TRƯỢT'}] {k}")
+    fill = res.entry.avg_price
+    bps = ((fill - mark) / mark * 10000).quantize(Decimal("0.01"))
+    # short: khớp THẤP hơn mark là bất lợi; long: khớp CAO hơn là bất lợi
+    bat_loi = (fill < mark) if dec.side == "SELL" else (fill > mark)
     print(
-        f"  trượt giá entry: khớp {fmt(res.entry.avg_price)} vs mark lúc quyết {fmt(mark)} "
-        f"= {fmt((res.entry.avg_price - mark) / mark * 10000)} bps"
+        f"  trượt giá entry: khớp {fmt(fill)} vs mark lúc quyết {fmt(mark)} = {fmt(bps)} bps"
+        f" ({'bất lợi' if bat_loi else 'có lợi/không đổi'})"
+    )
+    risk_fill = res.entry.executed_qty * abs(fill - dec.sl_trigger)
+    print(
+        f"  rủi ro theo giá khớp: {fmt(risk_fill.quantize(Decimal('0.01')))} USDT"
+        f" = {fmt((risk_fill / inp.equity * 100).quantize(Decimal('0.001')))} % vốn"
+        f" (quyết định theo mark: {fmt(dec.risk_amount.quantize(Decimal('0.01')))} USDT)"
     )
 
     if a.dong_sau is not None and res.status in (OPEN, OPEN_NO_TP):
         print(f"Chờ {a.dong_sau} s rồi dọn…")
         time.sleep(a.dong_sau)
-        for x in ex.open_algos(sym):
-            if x.client_algo_id in (ids["sl"], ids["tp"]):
-                ex.cancel_algo(x.algo_id)
+        # ĐÓNG vị thế TRƯỚC, rồi mới xem SL/TP: để biết sàn có tự huỷ lệnh
+        # closePosition còn lại khi vị thế về 0 hay không (docs không nói).
         p = ex.positions().get(sym)
         if p is not None:
             side = "BUY" if p.amt < 0 else "SELL"
             c = ex.market_order(sym, side, abs(p.amt), ids["x"], reduce_only=True)
             print(f"Đã đóng reduceOnly: order {c.order_id}")
+        time.sleep(2)
+        con = [
+            x for x in ex.open_algos(sym) if x.client_algo_id in (ids["sl"], ids["tp"])
+        ]
+        print(
+            f"QUAN SÁT: 2 s sau khi vị thế về 0, SL/TP còn mở trên sàn: {len(con)}/2"
+            f" → sàn {'KHÔNG tự huỷ (đối soát phải huỷ)' if con else 'TỰ huỷ'}"
+            f" lệnh closePosition còn lại"
+        )
+        for x in con:
+            ex.cancel_algo(x.algo_id)
         print(
             f"Còn lệnh algo mở cho {sym}: {len(ex.open_algos(sym))}; vị thế: {ex.positions().get(sym)}"
         )
