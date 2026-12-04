@@ -95,6 +95,16 @@ def _first(events, *kinds) -> Optional[Event]:
     return None
 
 
+def naked_seconds(events) -> Optional[float]:
+    """Giây từ lúc entry khớp tới SL đầu tiên trên sàn (C7). None khi entry chưa
+    khớp hoặc chưa có SL nào. events phải theo thứ tự ts."""
+    filled = _first(events, "entry_filled")
+    first_sl = _first(events, "sl_placed", "sl_found")
+    if filled is None or first_sl is None:
+        return None
+    return first_sl.ts - filled.ts
+
+
 def _na(code: str, why: str) -> Check:
     return Check(code, None, why)
 
@@ -221,12 +231,11 @@ def check_trade(
     )
 
     # C7 — thời gian vị thế không có SL
-    first_sl = _first(events, "sl_placed", "sl_found")
+    naked = naked_seconds(events)
     missing_seen = sum(1 for e in events if e.kind == "reconcile_sl_missing")
-    if first_sl is None:
+    if naked is None:
         c7 = Check("C7", False, "không có SL nào trên sàn sau khi entry khớp")
     else:
-        naked = first_sl.ts - filled.ts
         c7 = Check(
             "C7",
             naked <= NAKED_MAX_S and missing_seen == 0,
