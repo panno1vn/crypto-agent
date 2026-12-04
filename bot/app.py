@@ -18,6 +18,11 @@ Cơ chế người dùng (Pan chọn A+B+D 2026-11-21):
 - D: mọi tin nhắn → bot_command_log(tên lệnh, HMAC user id, thời điểm) ở
   handler nhóm -1, chạy TRƯỚC handler lệnh.
 
+Lệnh trader B9 (file 19 §6, bước 5, 2026-12-04): /vi_ds · /autotrade <ví>
+bat|tat [lý do] · /laiLo [ví] [YYYY-MM-DD]. CHỈ id trong TRADER_ALLOWED_TG_IDS,
+CHỈ chat riêng; người khác nhận câu gợi ý như lệnh lạ. Bot không giữ key ví,
+không gọi sàn: chỉ đọc/ghi bảng testnet_* (trader/stats.py, trader/store.py).
+
 Chạy: python -m bot   (env bắt buộc: xem bot/config.py)
 """
 
@@ -25,6 +30,8 @@ from __future__ import annotations
 
 import asyncio
 import signal
+import time
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -50,20 +57,36 @@ from bot.config import (
     BotSettings,
     load_settings,
 )
-from bot.format import compute_stats, format_results, format_signal, format_summary
+from bot.format import (
+    compute_stats,
+    fit_telegram,
+    format_day_stats,
+    format_results,
+    format_signal,
+    format_summary,
+    format_wallets,
+)
 from bot.logic import (
+    ADMIN_COMMANDS,
     KNOWN_COMMANDS,
+    AdminArgError,
     CoinArgError,
     FeedbackError,
     command_name,
     has_consent,
+    is_trader_admin,
     may_consent,
+    parse_autotrade_args,
     parse_coin_arg,
     parse_feedback,
+    parse_lailo_args,
     usage_user_hash,
 )
 from bot.push import UserBlocked, push_loop, utc_now
 from data_pipeline.logger import get_logger
+from trader import stats as trader_stats
+from trader import store as trader_store
+from trader.rules import TRADER_VERSION
 
 logger = get_logger(__name__)
 
@@ -181,6 +204,82 @@ class BotHandlers:
             await s.commit()
         await self._reply(update, reply)
 
+    # ------------------------------------------------ trader B9 (file 19 §6)
+    async def _trader_admin(self, update: Update) -> bool:
+        """Không phải Pan / không phải chat riêng → trả lời như lệnh lạ (không
+        để lộ là có lệnh quản trị)."""
+        u, c = update.effective_user, update.effective_chat
+        if (
+            u is not None
+            and c is not None
+            and is_trader_admin(u.id, c.type, self.settings.trader_admin_ids)
+        ):
+            return True
+        logger.warning("[BOT] lệnh trader từ người/chat không được phép, đã từ chối")
+        await self._reply(update, COMMANDS_HINT)
+        return False
+
+    async def vi_ds(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not await self._trader_admin(update):
+            return
+        async with self.sf() as s:
+            rows = await trader_stats.wallet_overview(s)
+        await self._reply(update, fit_telegram(format_wallets(rows)))
+
+    async def autotrade(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not await self._trader_admin(update):
+            return
+        try:
+            name, on, reason = parse_autotrade_args(context.args or [])
+        except AdminArgError as e:
+            await self._reply(update, str(e))
+            return
+        label = "bat" if on else "tat"
+        async with self.sf() as s:
+            try:
+                msg = await trader_store.toggle_autotrade(
+                    s,
+                    name,
+                    on,
+                    reason=f"telegram /autotrade {label}"
+                    + (f": {reason}" if reason else ""),
+                    trader_version=TRADER_VERSION,
+                )
+            except LookupError as e:
+                await self._reply(update, str(e))
+                return
+        logger.info(f"[BOT] /autotrade {name!r} {label}")
+        note = (
+            "Trader chỉ nhận tín hiệu có as_of từ lúc này."
+            if on
+            else "Vị thế đang mở KHÔNG bị đóng: chúng tự kết thúc theo SL/TP/72 giờ."
+        )
+        await self._reply(update, f"{msg}. {note}")
+
+    async def lailo(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not await self._trader_admin(update):
+            return
+        now_ts = time.time()
+        today = datetime.fromtimestamp(now_ts, timezone.utc).date()
+        try:
+            name, day = parse_lailo_args(context.args or [], today)
+        except AdminArgError as e:
+            await self._reply(update, str(e))
+            return
+        async with self.sf() as s:
+            try:
+                ds = await trader_stats.collect_day(
+                    s,
+                    wallet_name=name,
+                    strategy_version=self.settings.strategy_version,
+                    day=day,
+                    now_ts=now_ts,
+                )
+            except LookupError as e:
+                await self._reply(update, str(e))
+                return
+        await self._reply(update, fit_telegram(format_day_stats(ds)))
+
     async def count_usage(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """
         D — nhóm -1, chạy trước mọi lệnh. Lỗi ghi (DB chết) → log ERROR có
@@ -223,7 +322,7 @@ def build_application(
     app = builder.build()
     h = BotHandlers(settings, session_factory)
     app.add_handler(MessageHandler(filters.ALL, h.count_usage), group=-1)
-    for name in KNOWN_COMMANDS:
+    for name in KNOWN_COMMANDS + ADMIN_COMMANDS:
         app.add_handler(CommandHandler(name, getattr(h, name)))
     app.add_handler(MessageHandler(filters.ALL, h.other))
     app.add_error_handler(h.on_error)

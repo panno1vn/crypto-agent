@@ -3,7 +3,7 @@ bot/format.py: bảng giá lấy từ dòng signal_log (không từ lời LLM), 
 giá nhỏ, /ketqua hiện cả số âm và so mua & giữ.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -261,3 +261,76 @@ def test_thieu_hoac_sai_close_thi_raise(bad):
     inputs = {"candle_open": {"1h": "2026-10-27T13:00:00"}, **bad}
     with pytest.raises(ValueError, match="close"):
         format_signal(sig(inputs=inputs), adv(), NOW)
+
+
+# ---------------------------------------------------------------- trader B9
+
+
+def _brief(**kw):
+    b = dict(name="cong-khai", key_tail="ZD6J", is_public=True, autotrade=True,
+             disabled_reason=None)  # fmt: skip
+    b.update(kw)
+    return SimpleNamespace(**b)
+
+
+def test_format_wallets():
+    from bot.format import format_wallets
+
+    snap = SimpleNamespace(
+        ts=datetime(2026, 12, 4, 16, 0, tzinfo=timezone.utc).timestamp(),
+        wallet_balance=Decimal("4980.0804"),
+        available_balance=Decimal("2019.3851"),
+        unrealized_pnl=Decimal("-342.3856"),
+    )
+    out = format_wallets([
+        SimpleNamespace(brief=_brief(), live=5, last_snapshot=snap),
+        SimpleNamespace(brief=_brief(name="thu", key_tail="AB12", is_public=False,
+                        autotrade=False, disabled_reason="NAKED"),
+                        live=0, last_snapshot=None),
+    ])  # fmt: skip
+    assert "• cong-khai (key ZD6J, CÔNG KHAI): auto-trade BẬT; 5 vị thế đang mở" in out
+    assert "số dư ví 4,980.08 USDT, khả dụng 2,019.39, lãi/lỗ chưa chốt -342.39" in out
+    assert "thu (key AB12, riêng): auto-trade TẮT (lý do: NAKED)" in out
+    assert "(ảnh chụp 23:00 04/12 giờ VN)" in out
+    assert "chưa có ảnh chụp số dư" in out and "tiền ảo" in out
+    assert "Chưa có ví" in format_wallets([])
+
+
+def _ds(**kw):
+    d = dict(
+        wallet="cong-khai", day=datetime(2026, 12, 4).date(), partial=False,
+        strategy_version="v1.0",
+        c1={"ok": True, "detail": "x", "pushed": 17, "decided": 17},
+        skipped={"da_co_vi_the": 10, "qua_han": 2}, entered=5, still_open=1,
+        closed={"tp": 3, "sl": 1}, aborted=0, checked=4, fully_passed=4,
+        failed_signal_ids=[], naked_total_s=1.152,
+        balance_first=SimpleNamespace(ts=1764864000.0, wallet_balance=Decimal("5000")),
+        balance_last=SimpleNamespace(ts=1764946800.0, wallet_balance=Decimal("4995.12")),
+    )  # fmt: skip
+    d.update(kw)
+    return SimpleNamespace(**d)
+
+
+def test_format_day_stats():
+    from bot.format import format_day_stats
+
+    out = format_day_stats(_ds())
+    assert out.startswith("Ví cong-khai, ngày 2026-12-04 UTC · sổ v1.0")
+    assert "có quyết định 17 ✓" in out
+    assert (
+        "• Vào lệnh 5 · bỏ qua 12 (coin đã có vị thế 10, tín hiệu quá 2 giờ 2)" in out
+    )
+    assert "đã đóng 4 · chốt lời (TP) 3, cắt lỗ (SL) 1" in out
+    assert "Tỉ lệ chốt lời: 3/4 = 75%" in out
+    assert "Qua đủ C2–C9: 4/4" in out and "1.15 s" in out
+    assert "5,000.00 → 4,995.12 USDT (-4.88)" in out
+    assert "Lãi/lỗ theo sàn (realized − phí − funding): chưa thu." in out
+
+    bad = format_day_stats(
+        _ds(c1={"ok": False, "detail": "THIẾU [3]", "pushed": 2, "decided": 1},
+            closed={}, balance_first=None, balance_last=None, partial=True,
+            failed_signal_ids=[3, 4])  # fmt: skip
+    )
+    assert "(ngày chưa hết)" in bad and "✗ THIẾU [3]" in bad
+    assert "chưa có lệnh đóng" in bad and "chưa có ảnh chụp trong ngày" in bad
+    assert "signal có kiểm trượt: 3, 4" in bad

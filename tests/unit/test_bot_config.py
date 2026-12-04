@@ -15,6 +15,7 @@ FULL = {
     "ALERT_BOT_TOKEN": "456:alert",
     "ALERT_CHAT_ID": "-1001234567890",
     "BOT_USAGE_HASH_KEY": "s3crets3crets3crets3crets3crets3crets3crets3cret",
+    "TRADER_ALLOWED_TG_IDS": "7",
 }
 
 
@@ -67,3 +68,19 @@ def test_chat_canh_bao_la_so_nguyen_co_the_am():
     assert load_settings(FULL).alert_chat_id == -1001234567890
     with pytest.raises(BotConfigError, match="ALERT_CHAT_ID"):
         load_settings({**FULL, "ALERT_CHAT_ID": "@kenh_pan"})
+
+
+@pytest.mark.parametrize(
+    "raw, want",
+    [("7", {7}), (" 7 , 123456789", {7, 123456789}), ("7,7", {7})],
+)
+def test_id_lenh_trader(raw, want):
+    s = load_settings({**FULL, "TRADER_ALLOWED_TG_IDS": raw})
+    assert s.trader_admin_ids == frozenset(want)
+
+
+@pytest.mark.parametrize("raw", ["7,", "abc", "-100123", "0", "7;8", "7, x"])
+def test_id_lenh_trader_sai_thi_raise_khong_bo_qua(raw):
+    # bỏ qua phần tử lỗi = có thể khoá Pan ngoài mà không biết
+    with pytest.raises(BotConfigError, match="TRADER_ALLOWED_TG_IDS"):
+        load_settings({**FULL, "TRADER_ALLOWED_TG_IDS": raw})

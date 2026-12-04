@@ -18,7 +18,7 @@ from __future__ import annotations
 import math
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Iterable, Optional
 
@@ -291,3 +291,120 @@ def format_results(stats: list[ResultStats], strategy_version: str) -> str:
         "bảo đảm kết quả tương lai. Đây không phải lời khuyên đầu tư."
     )
     return "\n\n".join(blocks)
+
+
+# ---------------------------------------------------------------- trader B9
+# Lệnh của Pan (/vi_ds, /laiLo). Nhận object của trader/stats.py theo kiểu
+# duck typing: bot/format.py không import trader.
+
+SKIP_LABEL = {
+    "da_co_vi_the": "coin đã có vị thế",
+    "qua_han": "tín hiệu quá 2 giờ",
+    "gia_da_chay": "giá đã chạy qua SL/TP",
+    "qua_nho": "khối lượng dưới mức tối thiểu",
+}
+EXIT_LABEL = {
+    "tp": "chốt lời (TP)",
+    "sl": "cắt lỗ (SL)",
+    "het_han": "hết hạn 72 giờ",
+    "khan_cap_sl_loi": "đóng khẩn cấp (đặt SL lỗi)",
+}
+TESTNET_NOTE = "Binance Futures Demo: tiền ảo, không chứng minh lợi nhuận thật."
+
+
+def _ts_vn(ts: float) -> str:
+    vn = datetime.fromtimestamp(ts, timezone.utc) + VN_OFFSET
+    return f"{vn:%H:%M %d/%m} giờ VN"
+
+
+def _usdt(x: Decimal) -> str:
+    return f"{x:,.2f}"
+
+
+def _counts(d: dict, labels: dict) -> str:
+    return ", ".join(
+        f"{labels.get(k, k or 'không rõ')} {n}"
+        for k, n in sorted(d.items(), key=lambda kv: (-kv[1], str(kv[0])))
+    )
+
+
+def format_wallets(rows: Iterable[Any]) -> str:
+    lines = ["Ví testnet. " + TESTNET_NOTE]
+    for r in rows:
+        b = r.brief
+        state = "BẬT" if b.autotrade else "TẮT"
+        if not b.autotrade and b.disabled_reason:
+            state += f" (lý do: {b.disabled_reason})"
+        line = (
+            f"• {b.name} (key {b.key_tail}, {'CÔNG KHAI' if b.is_public else 'riêng'})"
+            f": auto-trade {state}; {r.live} vị thế đang mở"
+        )
+        s = r.last_snapshot
+        if s is None:
+            line += "; chưa có ảnh chụp số dư"
+        else:
+            line += (
+                f"; số dư ví {_usdt(s.wallet_balance)} USDT, khả dụng "
+                f"{_usdt(s.available_balance)}, lãi/lỗ chưa chốt "
+                f"{s.unrealized_pnl:+,.2f} (ảnh chụp {_ts_vn(s.ts)})"
+            )
+        lines.append(line)
+    if len(lines) == 1:
+        lines.append("Chưa có ví. Thêm bằng CLI: python -m trader.vi them …")
+    return "\n".join(lines)
+
+
+def format_day_stats(ds: Any) -> str:
+    head = f"Ví {ds.wallet}, ngày {ds.day.isoformat()} UTC"
+    if ds.partial:
+        head += " (ngày chưa hết)"
+    c1 = ds.c1
+    c1_line = (
+        f"• C1: tín hiệu gửi người dùng lúc ví bật {c1['pushed']}, "
+        f"có quyết định {c1['decided']} {'✓' if c1['ok'] else '✗ ' + c1['detail']}"
+    )
+    skipped = sum(ds.skipped.values())
+    enter_line = f"• Vào lệnh {ds.entered} · bỏ qua {skipped}"
+    if skipped:
+        enter_line += f" ({_counts(ds.skipped, SKIP_LABEL)})"
+    n_closed = sum(ds.closed.values())
+    res = [f"đang mở {ds.still_open}", f"đã đóng {n_closed}"]
+    if n_closed:
+        res.append(_counts(ds.closed, EXIT_LABEL))
+    if ds.aborted:
+        res.append(f"vào không khớp, đã bỏ {ds.aborted}")
+    tp = ds.closed.get("tp", 0)
+    rate = (
+        f"{tp}/{n_closed} = {100 * tp / n_closed:.0f}%"
+        if n_closed
+        else "chưa có lệnh đóng"
+    )
+    failed = ", ".join(map(str, ds.failed_signal_ids)) or "không"
+    lines = [
+        head + f" · sổ {ds.strategy_version}",
+        "Theo ngày ra tín hiệu:",
+        c1_line,
+        enter_line,
+        "• Kết quả: " + " · ".join(res),
+        f"• Tỉ lệ chốt lời: {rate}",
+        f"• Qua đủ C2–C9: {ds.fully_passed}/{ds.checked} lệnh đã kết thúc; "
+        f"signal có kiểm trượt: {failed}; tổng thời gian không có SL "
+        f"{ds.naked_total_s:.2f} s",
+        "Số dư ví (ảnh chụp trong ngày):",
+    ]
+    a, b = ds.balance_first, ds.balance_last
+    if a is None:
+        lines.append("• chưa có ảnh chụp trong ngày")
+    else:
+        lines.append(
+            f"• {_ts_vn(a.ts)} → {_ts_vn(b.ts)}: {_usdt(a.wallet_balance)} → "
+            f"{_usdt(b.wallet_balance)} USDT "
+            f"({b.wallet_balance - a.wallet_balance:+,.2f})"
+        )
+        lines.append(
+            "  gần đúng: gồm phí + funding, không gồm lãi/lỗ chưa chốt, "
+            "ảnh chụp mỗi giờ nên lệch tới 1 giờ ở hai đầu ngày"
+        )
+    lines.append("Lãi/lỗ theo sàn (realized − phí − funding): chưa thu.")
+    lines.append(TESTNET_NOTE)
+    return "\n".join(lines)

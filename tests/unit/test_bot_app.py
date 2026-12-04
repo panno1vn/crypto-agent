@@ -35,6 +35,7 @@ SETTINGS = load_settings(
         "ALERT_BOT_TOKEN": "456:alert",
         "ALERT_CHAT_ID": "-100123",
         "BOT_USAGE_HASH_KEY": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+        "TRADER_ALLOWED_TG_IDS": "7",
     }
 )
 

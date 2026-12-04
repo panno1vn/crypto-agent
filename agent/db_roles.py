@@ -120,8 +120,11 @@ MATRIX: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "bot_heartbeat": (R, RIU),
     # trader testnet B9 (2026-12-03): chưa có code app/bot nào đọc/ghi → không
     # cấp. Role `trader` riêng (ghi 4 bảng này, chỉ đọc signal_log/advisories)
-    # thêm cùng bước deploy; niêm phong ngày (Airflow) và /vi_ds, /laiLo (bot)
-    # được cấp SELECT khi có code thật. testnet_wallets chứa key ĐÃ MÃ HOÁ.
+    # thêm cùng bước deploy; niêm phong ngày (Airflow) được cấp SELECT khi có
+    # code thật. testnet_wallets chứa key ĐÃ MÃ HOÁ. Lệnh bot /vi_ds,
+    # /autotrade, /laiLo (2026-12-04) ĐÃ CÓ CODE, cần cấp ở bước deploy quyền
+    # THEO CỘT (MATRIX hiện chỉ theo bảng): bộ quyền đúng là fixture `role_sf`
+    # trong tests/integration/test_bot_trader.py (đã chạy thật).
     "testnet_wallets": (NONE, NONE),
     "testnet_trades": (NONE, NONE),
     "testnet_events": (NONE, NONE),

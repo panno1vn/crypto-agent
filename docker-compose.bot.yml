@@ -9,7 +9,8 @@
 # Env bắt buộc (thiếu → compose dừng; bot/config.py cũng raise lần nữa):
 #   TELEGRAM_BOT_TOKEN, BOT_STRATEGY_VERSION (v1.0-dev trước 16/11), POSTGRES_*,
 #   ALERT_BOT_TOKEN + ALERT_CHAT_ID (/gopy chuyển góp ý sang bot cảnh báo),
-#   BOT_USAGE_HASH_KEY (băm user id trong bot_command_log).
+#   BOT_USAGE_HASH_KEY (băm user id trong bot_command_log),
+#   TRADER_ALLOWED_TG_IDS (ai được dùng lệnh trader B9).
 # CHỈ MỘT tiến trình được long-poll một token: chạy bot ở local và AWS cùng
 # lúc → Telegram trả lỗi Conflict.
 services:
@@ -27,6 +28,8 @@ services:
       ALERT_CHAT_ID: ${ALERT_CHAT_ID:?Thiếu ALERT_CHAT_ID trong .env}
       # Khóa HMAC băm user id trong bot_command_log (bot/config.py: ≥ 32 ký tự)
       BOT_USAGE_HASH_KEY: ${BOT_USAGE_HASH_KEY:?Thiếu BOT_USAGE_HASH_KEY trong .env (openssl rand -hex 32)}
+      # Lệnh trader /vi_ds, /autotrade, /laiLo: chỉ các id này, chỉ chat riêng (file 19 §6).
+      TRADER_ALLOWED_TG_IDS: ${TRADER_ALLOWED_TG_IDS:?Thiếu TRADER_ALLOWED_TG_IDS trong .env (user id Telegram của Pan, cách nhau dấu phẩy)}
       POSTGRES_USER: ${POSTGRES_USER:?Thiếu POSTGRES_USER trong .env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Thiếu POSTGRES_PASSWORD trong .env}
       POSTGRES_DB: ${POSTGRES_DB:?Thiếu POSTGRES_DB trong .env}

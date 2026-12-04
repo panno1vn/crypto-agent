@@ -5,7 +5,8 @@
 #   docker buildx build --platform linux/arm64 -f Dockerfile.bot .
 # Long polling: KHÔNG EXPOSE cổng nào.
 #
-# Chỉ chép đúng các file bot cần từ data_pipeline/ (models, symbols, logger):
+# Chỉ chép đúng các file bot cần từ data_pipeline/ (models, symbols, logger)
+# và trader/ (xem dưới):
 # nếu bot lỡ import thêm module khác (vd data_pipeline.binance), image này
 # fail NGAY lúc khởi động thay vì âm thầm kéo phụ thuộc nặng vào.
 # Nợ #23: ghim theo DIGEST (index amd64 + arm64). Tag python:3.11-slim được nhà
@@ -24,6 +25,13 @@ RUN pip install --no-cache-dir -r /app/requirements-bot.txt && pip check
 COPY data_pipeline/__init__.py data_pipeline/models.py data_pipeline/symbols.py \
      data_pipeline/logger.py /app/data_pipeline/
 COPY bot/ /app/bot/
+# Lệnh trader B9 (/vi_ds, /autotrade, /laiLo; file 19 §6): chỉ các module trader
+# THUẦN + đọc/ghi DB. KHÔNG chép keys.py / crypto.py / run.py / vi.py: bot không
+# giữ key ví, không gọi sàn (python-binance không có trong image). Danh sách
+# phải đủ theo import của bot: tests/unit/test_bot_isolation.py kiểm.
+COPY trader/__init__.py trader/rules.py trader/engine.py trader/exchange.py \
+     trader/compliance.py trader/publish.py trader/store.py trader/stats.py \
+     /app/trader/
 
 # Không chạy bằng root. logger ghi logs/pipeline.log dưới /app.
 RUN useradd --create-home --uid 10001 bot && mkdir -p /app/logs && chown -R bot /app

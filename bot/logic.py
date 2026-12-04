@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-from typing import Any, Optional
+import re
+from datetime import date
+from typing import Any, Optional, Sequence
 
 from bot.config import BOT_COINS
 from data_pipeline.symbols import SymbolError, to_pair_symbol
@@ -100,6 +102,11 @@ KNOWN_COMMANDS = (
     "gopy",
 )
 OTHER_COMMAND = "khac"
+# Lệnh trader B9 (file 19 §6): CHỈ id trong TRADER_ALLOWED_TG_IDS, CHỈ chat
+# riêng. Không nằm trong KNOWN_COMMANDS: không quảng cáo trong /cachhoatdong
+# hay gợi ý lệnh; người khác gõ thì nhận đúng câu như lệnh lạ.
+# PTB khớp tên lệnh không phân biệt hoa thường: /laiLo → "lailo".
+ADMIN_COMMANDS = ("vi_ds", "autotrade", "lailo")
 
 
 def command_name(message_text: Optional[str]) -> str:
@@ -107,7 +114,7 @@ def command_name(message_text: Optional[str]) -> str:
     if not message_text or not message_text.startswith("/"):
         return OTHER_COMMAND
     name = message_text.split(maxsplit=1)[0][1:].split("@", 1)[0].lower()
-    return name if name in KNOWN_COMMANDS else OTHER_COMMAND
+    return name if name in KNOWN_COMMANDS + ADMIN_COMMANDS else OTHER_COMMAND
 
 
 def usage_user_hash(key: str, user_id: int) -> str:
@@ -119,3 +126,49 @@ def usage_user_hash(key: str, user_id: int) -> str:
     return hmac.new(
         key.encode("utf-8"), str(user_id).encode("ascii"), hashlib.sha256
     ).hexdigest()
+
+
+class AdminArgError(ValueError):
+    """Tham số lệnh trader sai: thông điệp gửi thẳng cho Pan."""
+
+
+AUTOTRADE_USAGE = "Cú pháp: /autotrade <tên ví> bat|tat [lý do]"
+LAILO_USAGE = (
+    "Cú pháp: /laiLo [tên ví] [YYYY-MM-DD] (mặc định: ví công khai, hôm nay UTC)"
+)
+_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def is_trader_admin(user_id: int, chat_type: str, allowed: frozenset[int]) -> bool:
+    """Chỉ chat riêng: trong nhóm, câu trả lời (số dư, tên ví) lộ cho cả nhóm."""
+    return chat_type == "private" and user_id in allowed
+
+
+def parse_autotrade_args(args: Sequence[str]) -> tuple[str, bool, Optional[str]]:
+    """['cong-khai', 'tat', 'bảo', 'trì'] → ('cong-khai', False, 'bảo trì')."""
+    if len(args) < 2 or args[1].lower() not in ("bat", "tat"):
+        raise AdminArgError(AUTOTRADE_USAGE)
+    reason = " ".join(args[2:]).strip() or None
+    return args[0], args[1].lower() == "bat", reason
+
+
+def parse_lailo_args(args: Sequence[str], today: date) -> tuple[Optional[str], date]:
+    """[] → (None, today); ['2026-12-04'] → (None, ngày); ['vi', '2026-12-04'].
+    Ngày sau `today` → lỗi (không trả về một ngày rỗng như thể không có lệnh)."""
+    if len(args) > 2:
+        raise AdminArgError(LAILO_USAGE)
+    name: Optional[str] = None
+    day = today
+    rest = list(args)
+    if rest and _DAY.match(rest[-1]):
+        try:
+            day = date.fromisoformat(rest.pop())
+        except ValueError:
+            raise AdminArgError(f"Ngày không hợp lệ. {LAILO_USAGE}") from None
+    if len(rest) == 1:
+        name = rest[0]
+    elif rest:
+        raise AdminArgError(LAILO_USAGE)
+    if day > today:
+        raise AdminArgError(f"Ngày {day.isoformat()} (UTC) chưa tới.")
+    return name, day

@@ -48,6 +48,9 @@ REQUIRED_ENV = (
     # Khóa HMAC băm user id trong bot_command_log (models.BotCommandLog). Giữ
     # kín như mật khẩu; ĐỔI khóa = mọi người thành "người mới" trong số đếm.
     "BOT_USAGE_HASH_KEY",
+    # Telegram user id được dùng lệnh trader /vi_ds, /autotrade, /laiLo (file 19
+    # §6, D1: chỉ Pan). Danh sách số cách nhau bằng dấu phẩy, không rỗng.
+    "TRADER_ALLOWED_TG_IDS",
     "POSTGRES_USER",
     "POSTGRES_PASSWORD",
     "POSTGRES_HOST",
@@ -68,6 +71,7 @@ class BotSettings:
     alert_token: str
     alert_chat_id: int
     usage_hash_key: str
+    trader_admin_ids: frozenset[int]
 
     def __repr__(self) -> str:  # không bao giờ in token / mật khẩu ra log
         return f"BotSettings(strategy_version={self.strategy_version!r})"
@@ -89,6 +93,7 @@ def load_settings(env: Mapping[str, str] = os.environ) -> BotSettings:
         alert_chat_id = int(values["ALERT_CHAT_ID"])  # chat nhóm có dấu "-"
     except ValueError:
         raise BotConfigError("ALERT_CHAT_ID phải là số nguyên") from None
+    trader_admin_ids = parse_tg_ids(values["TRADER_ALLOWED_TG_IDS"])
     dsn = (
         "postgresql+asyncpg://"
         f"{quote(values['POSTGRES_USER'], safe='')}"
@@ -103,4 +108,21 @@ def load_settings(env: Mapping[str, str] = os.environ) -> BotSettings:
         alert_token=values["ALERT_BOT_TOKEN"],
         alert_chat_id=alert_chat_id,
         usage_hash_key=values["BOT_USAGE_HASH_KEY"],
+        trader_admin_ids=trader_admin_ids,
     )
+
+
+def parse_tg_ids(raw: str) -> frozenset[int]:
+    """'123, 456' → {123, 456}. Id người dùng Telegram luôn dương (id âm là
+    nhóm/kênh: lệnh quản trị chỉ chạy trong chat riêng). Sai → raise, không bỏ
+    qua phần tử lỗi (bỏ qua im lặng = có thể khoá luôn Pan ngoài mà không biết)."""
+    ids = set()
+    for part in raw.split(","):
+        p = part.strip()
+        if not p.isdigit() or int(p) == 0:
+            raise BotConfigError(
+                "TRADER_ALLOWED_TG_IDS phải là các user id Telegram (số dương) "
+                "cách nhau bằng dấu phẩy"
+            )
+        ids.add(int(p))
+    return frozenset(ids)

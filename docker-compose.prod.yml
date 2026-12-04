@@ -211,6 +211,8 @@ services:
       # Khóa HMAC băm user id trong bot_command_log (openssl rand -hex 32).
       # Đổi khóa = mọi người thành "người mới" trong số đếm → tạo MỘT lần.
       BOT_USAGE_HASH_KEY: ${BOT_USAGE_HASH_KEY:?Thiếu BOT_USAGE_HASH_KEY (openssl rand -hex 32)}
+      # Lệnh trader /vi_ds, /autotrade, /laiLo: chỉ các id này, chỉ chat riêng (file 19 §6).
+      TRADER_ALLOWED_TG_IDS: ${TRADER_ALLOWED_TG_IDS:?Thiếu TRADER_ALLOWED_TG_IDS (user id Telegram của Pan)}
       # Đọc 3 bảng sổ, ghi 5 bảng bot (agent/db_roles.py MATRIX).
       POSTGRES_USER: bot_rw
       POSTGRES_PASSWORD: ${BOT_DB_PASSWORD:?Thiếu BOT_DB_PASSWORD}

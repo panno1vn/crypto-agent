@@ -153,3 +153,57 @@ def test_bam_user_id_la_hmac_khong_phai_sha256_tran():
     # vector cố định: đổi thuật toán (vd encode khác) thì số đếm cũ không nối
     # được với số mới — phải đỏ để người sửa biết
     assert h == "376d66e991c7e6cb184e234ecda0a3354556f8b9fa7fa21a474d2705be2fc203"
+
+
+# ---------------------------------------------------------------- lệnh trader B9
+
+
+def test_lenh_trader_duoc_dem_nhung_khong_quang_cao():
+    from bot.logic import ADMIN_COMMANDS, KNOWN_COMMANDS
+
+    assert command_name("/laiLo 2026-12-04") == "lailo"
+    assert command_name("/vi_ds@bot") == "vi_ds"
+    assert not set(ADMIN_COMMANDS) & set(KNOWN_COMMANDS)
+    for name in ADMIN_COMMANDS:
+        assert f"/{name}" not in texts.HOW_IT_WORKS.lower()
+
+
+@pytest.mark.parametrize(
+    "uid, chat, ok",
+    [(7, "private", True), (8, "private", False), (7, "group", False),
+     (7, "supergroup", False), (7, "channel", False)],
+)  # fmt: skip
+def test_chi_id_cho_phep_trong_chat_rieng(uid, chat, ok):
+    from bot.logic import is_trader_admin
+
+    assert is_trader_admin(uid, chat, frozenset({7})) is ok
+
+
+def test_parse_autotrade():
+    from bot.logic import AdminArgError, parse_autotrade_args
+
+    assert parse_autotrade_args(["v", "BAT"]) == ("v", True, None)
+    assert parse_autotrade_args(["v", "tat", "bảo", "trì"]) == ("v", False, "bảo trì")
+    for bad in ([], ["v"], ["v", "on"], ["bat", "v"]):
+        with pytest.raises(AdminArgError, match="Cú pháp"):
+            parse_autotrade_args(bad)
+
+
+def test_parse_lailo():
+    from datetime import date
+
+    from bot.logic import AdminArgError, parse_lailo_args
+
+    t = date(2026, 12, 4)
+    assert parse_lailo_args([], t) == (None, t)
+    assert parse_lailo_args(["2026-12-01"], t) == (None, date(2026, 12, 1))
+    assert parse_lailo_args(["v"], t) == ("v", t)
+    assert parse_lailo_args(["v", "2026-12-04"], t) == ("v", t)
+    for bad, msg in (
+        (["a", "b"], "Cú pháp"),
+        (["a", "b", "c"], "Cú pháp"),
+        (["2026-02-30"], "Ngày không hợp lệ"),
+        (["2026-12-05"], "chưa tới"),
+    ):
+        with pytest.raises(AdminArgError, match=msg):
+            parse_lailo_args(bad, t)
