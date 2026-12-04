@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>crypto-agent: thực thi tín hiệu trên Binance Futures Testnet</title>
+<style>
+  :root {
+    --bg: #fafaf9; --fg: #1c1917; --muted: #78716c; --line: #e7e5e4;
+    --card: #ffffff; --ok: #15803d; --bad: #b91c1c; --na: #a8a29e; --warn: #b45309;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1c1917; --fg: #f5f5f4; --muted: #a8a29e; --line: #44403c;
+      --card: #292524; --ok: #4ade80; --bad: #f87171; --na: #78716c; --warn: #fbbf24;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 32px 0 8px; }
+  p.lead { color: var(--muted); margin: 0 0 16px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+  .chip { border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px;
+          font-size: 13px; background: var(--card); }
+  .chip.ok { color: var(--ok); border-color: currentColor; }
+  .chip.bad { color: var(--bad); border-color: currentColor; }
+  .chip.warn { color: var(--warn); border-color: currentColor; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .tile { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+  .tile .k { color: var(--muted); font-size: 13px; }
+  .tile .v { font-size: 26px; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .tile .d { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  table { width: 100%; border-collapse: collapse; background: var(--card);
+          border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line);
+           font-size: 13px; vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; }
+  td.num { font-variant-numeric: tabular-nums; }
+  tr.row { cursor: pointer; }
+  tr.row:hover { background: color-mix(in srgb, var(--line) 40%, transparent); }
+  tr.detail td { background: var(--bg); }
+  .ok { color: var(--ok); } .bad { color: var(--bad); } .na { color: var(--na); }
+  td.codes span { margin-right: 4px; }
+  .empty { color: var(--muted); font-style: italic; padding: 10px; }
+  .note { color: var(--muted); font-size: 13px; }
+  .scroll { overflow-x: auto; }
+  code { font-size: 12px; }
+  #err { color: var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Thực thi tín hiệu trên Binance Futures Testnet</h1>
+  <p class="lead">Mỗi tín hiệu gửi cho người dùng có đúng một quyết định của trader. Mỗi lệnh có một phiếu kiểm C1–C9 do code tính từ bản ghi. Trang này chứng minh trader <b>làm đúng luật đã viết trước</b>, không chứng minh lợi nhuận.</p>
+
+  <div class="bar" id="statusbar"><span class="chip">đang tải…</span></div>
+  <div id="err"></div>
+
+  <h2>Tuân thủ</h2>
+  <div class="tiles" id="tiles"></div>
+
+  <h2>Vị thế đang mở</h2>
+  <div class="scroll" id="open"></div>
+
+  <h2>Tín hiệu → hành động <span class="note" id="tl-note"></span></h2>
+  <p class="note">Bấm vào một dòng để xem phiếu kiểm và các sự kiện theo thời gian.</p>
+  <div class="scroll" id="timeline"></div>
+
+  <h2>Số dư (phụ, tiền ảo)</h2>
+  <div class="scroll" id="balance"></div>
+
+  <h2>Tự kiểm và giới hạn</h2>
+  <ul class="note">
+    <li>Sổ tín hiệu công khai, hash nối chuỗi theo ngày: <a href="https://github.com/panno1vn/crypto-agent-ledger">panno1vn/crypto-agent-ledger</a>.</li>
+    <li>Dữ liệu trên trang này <b>chưa niêm phong</b>: cập nhật mỗi phút từ database, chưa có hash.</li>
+    <li>Testnet là tiền ảo. Giá và thanh khoản có thể lệch thị trường thật, nên lãi/lỗ ở đây không chứng minh chiến lược kiếm được tiền thật.</li>
+    <li>"Tuân thủ 100 %" chỉ chứng minh trader làm đúng luật do chính dự án viết ra, không chứng minh luật đó tốt.</li>
+    <li>Ngưỡng C7/C8/C9 đang là ngưỡng <b>tạm</b>, sẽ chốt sau khi đo vài ngày chạy thật.</li>
+    <li>Không phải lời khuyên đầu tư.</li>
+  </ul>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

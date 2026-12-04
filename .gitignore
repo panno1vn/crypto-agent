@@ -52,3 +52,6 @@ ledger/
 /data/phobert_dataset*/
 /data_pipeline/labeling/exports/
 /models/phobert-crypto/misclassified.json
+
+# trang trader: status.json do trader/publish.py sinh ra (dữ liệu sống)
+site/status.json

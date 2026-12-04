@@ -1,0 +1,171 @@
+// site/app.js — đọc status.json (trader/publish.py) mỗi 30 s và vẽ trang.
+// Dữ liệu CHỈ gán qua textContent (không innerHTML): chuỗi từ DB/sàn không
+// thể chèn HTML vào trang.
+"use strict";
+
+const STATUS_URL = "status.json";
+const REFRESH_MS = 30000;
+// Nhịp trader cũ hơn mức này → coi như chết (cùng ngưỡng check_trader: 5 phút).
+const BEAT_STALE_S = 300;
+const SCHEMA = 1;
+const CODES = ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9"];
+const open = new Set(); // signal_id đang mở phiếu, giữ qua các lần tải lại
+
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === "class") e.className = v;
+    else if (k === "onclick") e.addEventListener("click", v);
+    else e.setAttribute(k, v);
+  }
+  for (const c of kids.flat()) {
+    if (c === null || c === undefined) continue;
+    e.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return e;
+}
+
+function vn(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  const p = (n) => String(n).padStart(2, "0");
+  const v = new Date(d.getTime() + 7 * 3600 * 1000);
+  return `${p(v.getUTCDate())}/${p(v.getUTCMonth() + 1)} ${p(v.getUTCHours())}:${p(v.getUTCMinutes())}`;
+}
+
+function ago(iso, now) {
+  if (!iso) return "chưa có";
+  const s = Math.round((now - new Date(iso).getTime()) / 1000);
+  if (s < 90) return `${s} s trước`;
+  if (s < 5400) return `${Math.round(s / 60)} phút trước`;
+  return `${Math.round(s / 3600)} giờ trước`;
+}
+
+function mark(ok, code) {
+  const pre = code ? `${code}: ` : "";
+  if (ok === true) return el("span", { class: "ok", title: pre + "đạt" }, "✓");
+  if (ok === false) return el("span", { class: "bad", title: pre + "trượt" }, "✗");
+  return el("span", { class: "na", title: pre + "chưa áp dụng" }, "–");
+}
+
+function table(head, rows, emptyText) {
+  if (!rows.length) return el("div", { class: "empty" }, emptyText);
+  return el("table", {}, el("thead", {}, el("tr", {}, head.map((h) => el("th", {}, h)))), el("tbody", {}, rows));
+}
+
+function statusBar(st, now) {
+  const hb = st.heartbeat;
+  const age = hb.last_ok_at ? (now - new Date(hb.last_ok_at).getTime()) / 1000 : Infinity;
+  const alive = age <= BEAT_STALE_S;
+  const fileAge = (now - new Date(st.generated_at).getTime()) / 1000;
+  return [
+    el("span", { class: "chip " + (alive ? "ok" : "bad") },
+      alive ? `trader sống · vòng ok ${ago(hb.last_ok_at, now)}` : `trader KHÔNG chạy · vòng ok cuối ${ago(hb.last_ok_at, now)}`),
+    el("span", { class: "chip" }, `strategy ${st.strategy_version} · trader ${st.trader_version}`),
+    el("span", { class: "chip warn" }, "Binance Futures Testnet: tiền ảo"),
+    el("span", { class: "chip" + (st.wallet.autotrade ? "" : " warn") }, `ví ${st.wallet.name}: auto-trade ${st.wallet.autotrade ? "BẬT" : "TẮT"}`),
+    el("span", { class: "chip warn" }, "dữ liệu chưa niêm phong"),
+    el("span", { class: "chip" + (fileAge > 180 ? " bad" : "") }, `cập nhật ${ago(st.generated_at, now)}`),
+  ];
+}
+
+function tiles(st) {
+  const c = st.compliance;
+  const th = c.thresholds;
+  const tile = (k, v, d, cls) => el("div", { class: "tile" }, el("div", { class: "k" }, k), el("div", { class: "v " + (cls || "") }, v), el("div", { class: "d" }, d));
+  return [
+    tile("C1 · tín hiệu có quyết định", `${c.c1.decided} / ${c.c1.pushed}`, c.c1.detail, c.c1.ok ? "ok" : "bad"),
+    tile("Lệnh qua đủ C2–C9 (đã kết thúc)", `${c.fully_passed} / ${c.checked}`, `${c.entered} lệnh đã vào; lệnh đang mở chưa tính`, c.fully_passed === c.checked ? "ok" : "bad"),
+    tile("Tổng thời gian vị thế không có SL", `${c.naked_total_s.toFixed(2)} s`, `ngưỡng tạm mỗi lệnh ${th.naked_max_s} s (C7)`),
+    tile("Tín hiệu có kiểm trượt", String(c.failed_signal_ids.length),
+      c.failed_signal_ids.length ? `signal_id: ${c.failed_signal_ids.join(", ")}` : "không có", c.failed_signal_ids.length ? "bad" : "ok"),
+  ];
+}
+
+function hours72(asOf, now) {
+  const left = new Date(asOf).getTime() + 72 * 3600 * 1000 - now;
+  if (left <= 0) return "quá 72 giờ";
+  return `còn ${Math.floor(left / 3600000)} giờ ${Math.floor((left % 3600000) / 60000)} phút`;
+}
+
+function openTable(st, now) {
+  const rows = st.open_positions.map((t) =>
+    el("tr", {},
+      el("td", {}, t.coin), el("td", {}, t.direction),
+      el("td", { class: "num" }, t.qty ?? "—"), el("td", { class: "num" }, t.entry_avg_price ?? "—"),
+      el("td", { class: "num" }, `${t.stop_loss} ↔ ${t.sl_trigger ?? "—"}`),
+      el("td", { class: "num" }, `${t.take_profit} ↔ ${t.tp_trigger ?? "—"}`),
+      el("td", {}, t.status), el("td", {}, hours72(t.as_of, now))));
+  return table(["coin", "hướng", "khối lượng", "giá khớp", "SL tín hiệu ↔ trigger", "TP tín hiệu ↔ trigger", "trạng thái", "tới 72 giờ"], rows, "Không có vị thế nào đang mở.");
+}
+
+function action(t) {
+  if (t.decision === "skip") return `bỏ qua (${t.skip_reason})`;
+  if (t.status === "closed") return `đã đóng: ${t.exit_reason}`;
+  if (t.status === "aborted") return "vào lệnh không khớp, đã bỏ";
+  return t.status;
+}
+
+function detailRow(t) {
+  const checks = t.ticket.checks.map((c) => el("tr", {}, el("td", {}, c.code), el("td", {}, mark(c.ok)), el("td", {}, c.detail)));
+  const evs = t.events.map((e) => {
+    const extra = Object.entries(e).filter(([k]) => k !== "ts" && k !== "kind").map(([k, v]) => `${k}=${v}`).join(" ");
+    return el("tr", {}, el("td", {}, vn(e.ts)), el("td", {}, el("code", {}, e.kind)), el("td", {}, el("code", {}, extra)));
+  });
+  return el("tr", { class: "detail" }, el("td", { colspan: "8" },
+    el("b", {}, "Phiếu kiểm"), table(["kiểm", "", "chi tiết"], checks, "—"),
+    el("b", {}, "Sự kiện"), table(["giờ VN", "sự kiện", "dữ liệu"], evs, "—")));
+}
+
+function timelineTable(st) {
+  const rows = [];
+  for (const t of st.timeline) {
+    const by = Object.fromEntries(t.ticket.checks.map((c) => [c.code, c.ok]));
+    const toggle = () => { open.has(t.signal_id) ? open.delete(t.signal_id) : open.add(t.signal_id); render(last); };
+    rows.push(el("tr", { class: "row", onclick: toggle },
+      el("td", {}, vn(t.as_of)), el("td", {}, String(t.signal_id)), el("td", {}, t.coin), el("td", {}, t.direction),
+      el("td", { class: "num" }, `${t.entry_price} / SL ${t.stop_loss} / TP ${t.take_profit}`),
+      el("td", {}, action(t)),
+      el("td", {}, mark(t.ticket.passed)),
+      el("td", { class: "codes" }, CODES.slice(1).map((c) => mark(by[c] ?? null, c)))));
+    if (open.has(t.signal_id)) rows.push(detailRow(t));
+  }
+  return table(["as_of (VN)", "signal_id", "coin", "hướng", "giá tín hiệu", "hành động", "phiếu", "C2…C9"], rows, "Chưa có tín hiệu nào trong khoảng hiển thị.");
+}
+
+function balanceTable(st) {
+  const rows = st.balance.slice(-48).reverse().map((b) =>
+    el("tr", {}, el("td", {}, vn(b.ts)), el("td", { class: "num" }, b.wallet), el("td", { class: "num" }, b.available), el("td", { class: "num" }, b.unrealized_pnl)));
+  return table(["giờ VN", "số dư ví (USDT)", "khả dụng", "lãi/lỗ chưa chốt"], rows, "Chưa có ảnh chụp số dư.");
+}
+
+let last = null;
+
+function render(st) {
+  const now = Date.now();
+  const set = (id, ...kids) => document.getElementById(id).replaceChildren(...kids.flat());
+  set("statusbar", statusBar(st, now));
+  set("tiles", tiles(st));
+  set("open", openTable(st, now));
+  set("timeline", timelineTable(st));
+  set("tl-note", `(${st.timeline.length} tín hiệu gần nhất)`);
+  set("balance", balanceTable(st));
+}
+
+async function load() {
+  try {
+    const r = await fetch(STATUS_URL, { cache: "no-store" });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const st = await r.json();
+    // Trang không đoán: schema khác → báo lỗi, không vẽ số sai.
+    if (st.schema !== SCHEMA) throw new Error(`schema ${st.schema} ≠ ${SCHEMA}`);
+    last = st;
+    document.getElementById("err").textContent = "";
+    render(st);
+  } catch (e) {
+    document.getElementById("err").textContent = `Không đọc được ${STATUS_URL}: ${e.message}` + (last ? " (đang hiện bản trước)" : "");
+  }
+}
+
+load();
+setInterval(load, REFRESH_MS);
