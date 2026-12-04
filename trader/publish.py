@@ -411,38 +411,40 @@ def write_local(path: Path, status: dict) -> None:
 # ---------------------------------------------------------------- DB
 
 
-async def collect(
-    session, strategy_version: str, *, now_ts: float, history_days: int = 7
-) -> dict:
-    """Đọc DB cho ví công khai → build_status. Không có ví công khai → raise."""
+@dataclass(frozen=True)
+class WalletData:
+    """Mọi bản ghi của MỘT ví cho một strategy_version (đọc bởi load_wallet_data).
+    Trang công khai (collect) và /laiLo (trader/stats.py) cùng đọc qua đây, nên
+    hai nơi không thể đếm khác nhau vì truy vấn khác nhau."""
+
+    toggles: list  # [(ts, kind)] autotrade_on/off
+    signals: list  # [(signal_id, as_of)] tín hiệu gửi người dùng (should_trade + advisory)
+    trades: list[TradeRow]
+    events_by_signal: dict[int, list[Event]]
+    snapshots: list[Snapshot]
+
+
+async def load_wallet_data(
+    session, wallet_id: int, strategy_version: str
+) -> WalletData:
     from sqlalchemy import select
 
     from data_pipeline.models import (
-        BOT_HEARTBEAT_TRADER,
         Advisory,
-        BotHeartbeat,
         SignalLog,
         TraderBalanceSnapshot,
         TraderEvent,
         TraderTrade,
-        TraderWallet,
     )
-
-    w = (
-        await session.execute(select(TraderWallet).where(TraderWallet.is_public))
-    ).scalar_one_or_none()
-    if w is None:
-        raise LookupError("chưa có ví công khai (trader.vi them --cong-khai)")
 
     toggles = (
         await session.execute(
             select(TraderEvent.ts, TraderEvent.kind).where(
-                TraderEvent.wallet_id == w.id, TraderEvent.kind.in_((EV_ON, EV_OFF))
+                TraderEvent.wallet_id == wallet_id,
+                TraderEvent.kind.in_((EV_ON, EV_OFF)),
             )
         )
     ).all()
-    windows = autotrade_windows([(ts, k) for ts, k in toggles], now_ts)
-
     sigs = (
         await session.execute(
             select(SignalLog.id, SignalLog.as_of)
@@ -453,13 +455,11 @@ async def collect(
             )
         )
     ).all()
-    pushed = pushed_in_windows([(i, a) for i, a in sigs], windows)
-
     res = await session.execute(
         select(TraderTrade, SignalLog)
         .join(SignalLog, SignalLog.id == TraderTrade.signal_id)
         .where(
-            TraderTrade.wallet_id == w.id,
+            TraderTrade.wallet_id == wallet_id,
             SignalLog.strategy_version == strategy_version,
         )
     )
@@ -495,7 +495,7 @@ async def collect(
             select(TraderEvent)
             .join(SignalLog, SignalLog.id == TraderEvent.signal_id)
             .where(
-                TraderEvent.wallet_id == w.id,
+                TraderEvent.wallet_id == wallet_id,
                 SignalLog.strategy_version == strategy_version,
             )
             .order_by(TraderEvent.ts, TraderEvent.id)
@@ -504,25 +504,50 @@ async def collect(
     by_sig: dict[int, list[Event]] = {}
     for e in evs:
         by_sig.setdefault(e.signal_id, []).append(Event(e.ts, e.kind, e.data))
+    snaps = (
+        await session.execute(
+            select(TraderBalanceSnapshot).where(
+                TraderBalanceSnapshot.wallet_id == wallet_id
+            )
+        )
+    ).scalars()
+    return WalletData(
+        toggles=[(ts, k) for ts, k in toggles],
+        signals=[(i, a) for i, a in sigs],
+        trades=trades,
+        events_by_signal=by_sig,
+        snapshots=[
+            Snapshot(s.ts, s.wallet_balance, s.available_balance, s.unrealized_pnl)
+            for s in snaps
+        ],
+    )
 
+
+async def collect(
+    session, strategy_version: str, *, now_ts: float, history_days: int = 7
+) -> dict:
+    """Đọc DB cho ví công khai → build_status. Không có ví công khai → raise."""
+    from sqlalchemy import select
+
+    from data_pipeline.models import BOT_HEARTBEAT_TRADER, BotHeartbeat
+    from trader.store import public_wallet
+
+    w = await public_wallet(session)
+    data = await load_wallet_data(session, w.id, strategy_version)
+    windows = autotrade_windows(data.toggles, now_ts)
     hb = (
         await session.execute(
             select(BotHeartbeat).where(BotHeartbeat.name == BOT_HEARTBEAT_TRADER)
         )
     ).scalar_one_or_none()
-    snaps = (
-        await session.execute(
-            select(TraderBalanceSnapshot).where(TraderBalanceSnapshot.wallet_id == w.id)
-        )
-    ).scalars()
     return build_status(
         now_ts=now_ts,
         strategy_version=strategy_version,
         wallet_name=w.name,
         wallet_autotrade=w.autotrade,
-        trades=trades,
-        events_by_signal=by_sig,
-        pushed_ids=pushed,
+        trades=data.trades,
+        events_by_signal=data.events_by_signal,
+        pushed_ids=pushed_in_windows(data.signals, windows),
         heartbeat=None
         if hb is None
         else {
@@ -530,10 +555,7 @@ async def collect(
             "last_ok_at": hb.last_ok_at,
             "last_error": hb.last_error,
         },
-        snapshots=[
-            Snapshot(s.ts, s.wallet_balance, s.available_balance, s.unrealized_pnl)
-            for s in snaps
-        ],
+        snapshots=data.snapshots,
         history_days=history_days,
     )
 

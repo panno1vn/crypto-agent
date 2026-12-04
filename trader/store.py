@@ -485,21 +485,64 @@ async def add_wallet(
     return wid
 
 
-async def wallet_by_name(session, name: str) -> TraderWallet:
-    w = (
-        await session.execute(select(TraderWallet).where(TraderWallet.name == name))
-    ).scalar_one_or_none()
-    if w is None:
+@dataclass(frozen=True)
+class WalletBrief:
+    """Ví KHÔNG kèm key đã mã hoá. Bot (/vi_ds, /autotrade, /laiLo) và
+    publisher chỉ dùng dạng này: ở prod, role bot_rw được cấp quyền theo CỘT
+    (đúng các cột dưới đây), nên truy vấn `select(TraderWallet)` (mọi cột) từ
+    bot sẽ bị Postgres từ chối thay vì lặng lẽ kéo key về."""
+
+    id: int
+    name: str
+    key_tail: str
+    is_public: bool
+    autotrade: bool
+    disabled_reason: Optional[str]
+
+
+_BRIEF_COLS = (
+    TraderWallet.id,
+    TraderWallet.name,
+    TraderWallet.key_tail,
+    TraderWallet.is_public,
+    TraderWallet.autotrade,
+    TraderWallet.disabled_reason,
+)
+
+
+async def wallet_briefs(session) -> list[WalletBrief]:
+    res = await session.execute(select(*_BRIEF_COLS).order_by(TraderWallet.id))
+    return [WalletBrief(*r) for r in res.all()]
+
+
+async def wallet_brief(session, name: str) -> WalletBrief:
+    r = (
+        await session.execute(select(*_BRIEF_COLS).where(TraderWallet.name == name))
+    ).one_or_none()
+    if r is None:
         raise LookupError(f"không có ví tên {name!r}")
-    return w
+    return WalletBrief(*r)
 
 
-async def all_wallets(session) -> list[TraderWallet]:
-    return list(
-        (
-            await session.execute(select(TraderWallet).order_by(TraderWallet.id))
-        ).scalars()
-    )
+async def public_wallet(session) -> WalletBrief:
+    r = (
+        await session.execute(select(*_BRIEF_COLS).where(TraderWallet.is_public))
+    ).one_or_none()
+    if r is None:
+        raise LookupError("chưa có ví công khai (trader.vi them --cong-khai)")
+    return WalletBrief(*r)
+
+
+async def toggle_autotrade(
+    session, name: str, on: bool, *, reason: str, trader_version: str
+) -> str:
+    """Bật/tắt theo tên (CLI `trader.vi` và lệnh bot `/autotrade` dùng chung).
+    Bật ví đang bật: KHÔNG ghi event (mốc C1 giữ nguyên). Tên sai → LookupError."""
+    w = await wallet_brief(session, name)
+    if on and w.autotrade:
+        return f"ví {name} đã bật sẵn (không ghi event mới, mốc C1 giữ nguyên)"
+    await set_autotrade(session, w.id, on, reason=reason, trader_version=trader_version)
+    return f"ví {name}: auto-trade {'BẬT' if on else 'TẮT'}"
 
 
 async def wallets_to_run(session) -> list[TraderWallet]:

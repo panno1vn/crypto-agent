@@ -71,18 +71,14 @@ async def them(
 
 async def bat_tat(sf, *, name: str, on: bool, reason: str) -> str:
     async with sf() as s:
-        w = await store.wallet_by_name(s, name)
-        if on and w.autotrade:
-            return f"ví {name} đã bật sẵn (không ghi event mới, mốc C1 giữ nguyên)"
-        await store.set_autotrade(
-            s, w.id, on, reason=reason, trader_version=TRADER_VERSION
+        return await store.toggle_autotrade(
+            s, name, on, reason=reason, trader_version=TRADER_VERSION
         )
-    return f"ví {name}: auto-trade {'BẬT' if on else 'TẮT'}"
 
 
 async def danh_sach(sf) -> list[str]:
     async with sf() as s:
-        ws = await store.all_wallets(s)
+        ws = await store.wallet_briefs(s)
     return [
         f"{w.id}  {w.name:<16} key {w.key_tail}  "
         f"{'CÔNG KHAI' if w.is_public else 'riêng':<9}  "
