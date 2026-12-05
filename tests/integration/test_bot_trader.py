@@ -10,7 +10,7 @@ Postgres THẬT + Telegram giả ở lớp HTTP (tests/telegram_fake.py).
   - Không tin nhắn nào chứa key (kể cả bản đã mã hoá).
   - Cả 3 lệnh chạy được bằng một role CHỈ có quyền theo CỘT trên
     testnet_wallets (không đọc được cột key) — đúng bộ quyền sẽ cấp cho
-    bot_rw ở bước deploy (agent/db_roles.py chưa đổi). Truy vấn mọi cột bị
+    bot_rw (= agent/db_roles.COLUMN_MATRIX từ 2026-12-05). Truy vấn mọi cột bị
     Postgres từ chối.
 """
 

@@ -17,10 +17,11 @@
 #
 # Khác dev:
 # - Role DB tách (agent/db_roles.py, lớp 2 của sổ): airflow = crypto_app (sổ chỉ
-#   SELECT/INSERT), bot = bot_rw, metadata Airflow = airflow_meta. Mật khẩu
-#   superuser (POSTGRES_PASSWORD) CHỈ có ở postgres + migrate; container airflow/
-#   bot không leo lên được superuser. Service `migrate` (one-shot) chạy alembic
-#   rồi cấp quyền đúng MATRIX trước khi airflow/bot khởi động; lệch → không lên.
+#   SELECT/INSERT), bot = bot_rw, trader = trader_rw, metadata Airflow =
+#   airflow_meta. Mật khẩu superuser (POSTGRES_PASSWORD) CHỈ có ở postgres +
+#   migrate; container airflow/bot/trader không leo lên được superuser. Service
+#   `migrate` (one-shot) chạy alembic rồi cấp quyền đúng MATRIX trước khi
+#   airflow/bot khởi động; lệch → không lên.
 # - Không MLflow (chỉ dùng khi đo, ở máy dev), không Ollama.
 # - LLM cố định trong file này (D-2026-11-20a): đổi model = commit có review,
 #   không sửa .env trên server.
@@ -88,9 +89,11 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:?Thiếu POSTGRES_DB trong .env}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
-      # `openssl rand -hex 32` mỗi biến, 3 giá trị khác nhau (db_roles kiểm).
+      # `openssl rand -hex 32` mỗi biến, 4 giá trị khác nhau (db_roles kiểm).
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:?Thiếu APP_DB_PASSWORD (openssl rand -hex 32)}
       BOT_DB_PASSWORD: ${BOT_DB_PASSWORD:?Thiếu BOT_DB_PASSWORD (openssl rand -hex 32)}
+      # role trader_rw (B9, D-2026-12-05a); service crypto_trader dùng cùng biến
+      TRADER_DB_PASSWORD: ${TRADER_DB_PASSWORD:?Thiếu TRADER_DB_PASSWORD (openssl rand -hex 32)}
       AIRFLOW_DB_PASSWORD: ${AIRFLOW_DB_PASSWORD:?Thiếu AIRFLOW_DB_PASSWORD (openssl rand -hex 32)}
     volumes:
       # alembic env.py cần data_pipeline.models + rag.config; db_roles ở agent/.
