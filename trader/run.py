@@ -17,7 +17,8 @@ auto-trade hoặc còn vị thế:
 
 Lời gọi sàn là sync (python-binance) → chạy qua asyncio.to_thread để không chặn
 vòng sự kiện. Lỗi của một ví: log traceback + báo ĐỎ, sang ví kế (không nuốt:
-vẫn có dấu vết, và lượt sau thử lại).
+vẫn có dấu vết, và lượt sau thử lại). Cảnh báo đi qua AlertDeduper: lỗi kéo dài
+chỉ báo 1 lần + 1 tin "hết lặp"; log vẫn ghi mọi lần.
 
 Chạy: python -m trader.run   (env: trader/config.py)
 """
@@ -48,6 +49,7 @@ from trader.rules import ENTER, TRADER_VERSION, DecisionInput, SignalIn, decide
 logger = get_logger(__name__)
 
 TICK_S = 60
+GREEN = "green"  # chỉ AlertDeduper dùng: tin "hết lặp"
 # TẠM (đoán, chưa đo): sau 10 phút từ lúc quyết, giá đã có thể đi xa entry của
 # quyết định; vào muộn hơn là trade một tín hiệu khác với tín hiệu đã gửi.
 OPEN_RETRY_WINDOW_S = 600
@@ -268,7 +270,7 @@ async def run_once(
 def make_alert() -> AlertFn:
     from agent.alerting import send_alert
 
-    icons = {RED: "🔴", YELLOW: "🟡"}
+    icons = {RED: "🔴", YELLOW: "🟡", GREEN: "✅"}
 
     def alert(level: str, msg: str) -> None:
         text = f"[trader] {icons.get(level, '')} {msg}"
@@ -280,6 +282,58 @@ def make_alert() -> AlertFn:
             logger.error(f"[TRADER] gửi cảnh báo lỗi ({type(e).__name__})")
 
     return alert
+
+
+# Một cảnh báo coi là "hết" sau 5 vòng liên tiếp không xuất hiện (= ngưỡng nhịp
+# check_trader 5 phút). TẠM, chưa đo: chưa có dữ liệu về độ chập chờn testnet.
+ALERT_CLEAR_CYCLES = 5
+
+
+class AlertDeduper:
+    """Chặn cảnh báo LẶP mỗi vòng (7 chỗ gọi lặp khi sự cố kéo dài: ví lỗi, DB
+    lỗi, vị thế lạ, đóng lỗi…; testnet bảo trì 2 giờ ≈ 120 tin).
+
+    Khoá = (mức, nội dung) nguyên văn. Lần đầu → gửi. Còn xuất hiện trong
+    ALERT_CLEAR_CYCLES vòng gần nhất → chỉ log. Vắng đủ ALERT_CLEAR_CYCLES vòng
+    → bỏ khỏi danh sách; CHỈ khi đã chặn ít nhất 1 lần mới gửi tin "hết lặp"
+    (cảnh báo một lần như "đã đóng khẩn cấp" không sinh tin ✅ khó hiểu).
+    Nội dung đổi (vd lớp lỗi khác) = khoá mới = gửi. Trạng thái trong RAM:
+    khởi động lại trader thì báo lại từ đầu (chấp nhận: thà thừa 1 tin).
+    Vẫn sống sau check_trader của dag_monitor: check đó chỉ thấy lỗi ghi vào
+    nhịp, không thấy cảnh báo đối soát (vị thế lạ, lối ra không rõ)."""
+
+    def __init__(self, send: AlertFn, clear_cycles: int = ALERT_CLEAR_CYCLES):
+        if clear_cycles < 1:
+            raise ValueError("clear_cycles phải ≥ 1")
+        self._send = send
+        self._clear = clear_cycles
+        self._cycle = 0
+        # khoá → [vòng thấy gần nhất, số lần đã chặn]
+        self._active: dict[tuple[str, str], list[int]] = {}
+
+    def __call__(self, level: str, msg: str) -> None:
+        key = (level, msg)
+        st = self._active.get(key)
+        if st is None:
+            self._active[key] = [self._cycle, 0]
+            self._send(level, msg)
+            return
+        st[0] = self._cycle
+        st[1] += 1
+        logger.warning(f"[TRADER] (đã báo, chặn lặp lần {st[1]}) {msg}")
+
+    def end_cycle(self) -> None:
+        """Gọi cuối MỖI vòng (kể cả vòng lỗi ngoài ví)."""
+        for key, (seen, suppressed) in list(self._active.items()):
+            if self._cycle - seen >= self._clear:  # vòng seen+1..cycle đều vắng
+                del self._active[key]
+                if suppressed:
+                    self._send(
+                        GREEN,
+                        f"hết lặp ({self._clear} vòng không thấy, đã chặn "
+                        f"{suppressed} lần): {key[1]}",
+                    )
+        self._cycle += 1
 
 
 class BinanceFactory:
@@ -323,7 +377,7 @@ async def main_async() -> None:
     engine = create_async_engine(settings.db_dsn)
     sf = async_sessionmaker(engine, expire_on_commit=False)
     factory = BinanceFactory(make_fernet(settings.enc_key))
-    alert = make_alert()
+    alert = AlertDeduper(make_alert())
     async with sf() as s:
         wallets = await store.wallets_to_run(s)
     for w in wallets:
@@ -346,6 +400,7 @@ async def main_async() -> None:
             # dag_monitor tự đỏ nếu kéo dài.
             logger.error("[TRADER] vòng lỗi ngoài ví", exc_info=True)
             alert(RED, f"vòng lỗi {type(e).__name__} (xem log trader)")
+        alert.end_cycle()
         await asyncio.sleep(max(1.0, TICK_S - (time.monotonic() - t0)))
 
 
