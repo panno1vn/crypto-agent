@@ -1,0 +1,38 @@
+# Dockerfile.trader — container RIÊNG cho trader testnet B9 (file 19 §3–§8,
+# D-2026-12-05a). Chạy `python -m trader.run`; CLI ví `python -m trader.vi` chạy
+# trong cùng image (docker exec / compose run).
+#
+# Image nhẹ: chỉ requirements-trader.txt (SQLAlchemy 2.0 + python-binance, không
+# torch / airflow / telegram) → build được cho linux/arm64 (EC2 t4g) và amd64:
+#   docker buildx build --platform linux/arm64 -f Dockerfile.trader .
+# Không EXPOSE cổng nào: trader chỉ gọi ra (Binance demo, Postgres, Telegram).
+#
+# Chỉ chép ĐÚNG các file trader cần (bắc cầu, kể cả import trong thân hàm như
+# bot.config trong run.main_async, binance trong keys.py) — thiếu thì
+# tests/unit/test_trader_image.py đỏ TRƯỚC khi build; lỡ import thêm module nặng
+# thì container chết ngay lúc khởi động thay vì âm thầm kéo phụ thuộc vào.
+# Base ghim CÙNG digest với Dockerfile.bot (nợ #23: nâng base = đổi có chủ đích).
+FROM python:3.11-slim@sha256:673719e071ecf27434fd2635bbd8d00f49f4fdd81f243143438a42ced8bedf60
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /app
+COPY requirements-trader.txt /app/requirements-trader.txt
+RUN pip install --no-cache-dir -r /app/requirements-trader.txt && pip check
+
+COPY data_pipeline/__init__.py data_pipeline/logger.py data_pipeline/models.py \
+     /app/data_pipeline/
+COPY agent/__init__.py agent/alerting.py /app/agent/
+COPY rag/__init__.py rag/config.py /app/rag/
+# run.main_async lấy BOT_COINS từ bot.config (chỉ cần dotenv): trader trade đúng
+# bộ coin bot gửi người dùng.
+COPY bot/__init__.py bot/config.py /app/bot/
+COPY trader/ /app/trader/
+
+# Không chạy bằng root. logger ghi logs/pipeline.log dưới /app.
+RUN useradd --create-home --uid 10001 trader && mkdir -p /app/logs && chown -R trader /app
+USER trader
+
+CMD ["python", "-m", "trader.run"]

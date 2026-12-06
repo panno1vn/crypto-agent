@@ -1,0 +1,40 @@
+# requirements-trader.txt — môi trường Python THỨ 4: container trader testnet B9
+# (Dockerfile.trader, D-2026-12-05a). Vì sao không dùng image Airflow: trader
+# dùng API SQLAlchemy 2.0 (async_sessionmaker, insert(Model) + list dòng) còn
+# Airflow 2.8 ghim 1.4.50 (constraints-airflow.txt). Vì sao không gộp vào image
+# bot: bot KHÔNG được có python-binance (không giữ key, không gọi sàn).
+#
+# Sinh 2026-12-05: venv Python 3.11 sạch, cài 6 gói gốc (python_binance,
+# cryptography, pycryptodome, SQLAlchemy, asyncpg, python-dotenv) với
+# `-c requirements.txt` → pip freeze. Mọi bản ghim TRÙNG requirements.txt
+# (tests/unit/test_trader_image.py kiểm). Cài xong: pip check.
+aiohappyeyeballs==2.6.2
+aiohttp==3.14.1
+aiosignal==1.4.0
+asyncpg==0.31.0
+attrs==26.1.0
+certifi==2026.6.17
+cffi==2.0.0
+charset-normalizer==3.4.7
+cryptography==49.0.0
+dateparser==1.2.0
+frozenlist==1.8.0
+greenlet==3.5.2
+idna==3.18
+multidict==6.7.1
+propcache==0.5.2
+pycparser==3.0
+pycryptodome==3.23.0
+python-dateutil==2.9.0.post0
+python-dotenv==1.2.2
+python_binance==1.0.37
+pytz==2023.4
+regex==2026.6.28
+requests==2.34.2
+six==1.17.0
+SQLAlchemy==2.0.51
+typing_extensions==4.15.0
+tzlocal==5.4.4
+urllib3==2.7.0
+websockets==16.0
+yarl==1.24.2

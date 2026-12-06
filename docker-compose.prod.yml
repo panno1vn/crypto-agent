@@ -229,6 +229,40 @@ services:
         condition: service_completed_successfully
     logging: *logging
 
+  trader:
+    # Trader testnet B9 (file 19, D-2026-12-05a): vòng 60 s đối soát + vào lệnh
+    # theo tín hiệu đã gửi người dùng, trên Binance Futures DEMO (tiền ảo).
+    # Không cổng, không volume: key ví nằm trong DB đã mã hoá Fernet.
+    build:
+      context: .
+      dockerfile: Dockerfile.trader
+    container_name: crypto_trader
+    restart: always
+    environment:
+      # CHUNG biến với Airflow + bot: trader trade đúng tín hiệu người dùng được
+      # gửi (bot/push.py), không bao giờ lệch version (trader/config.py).
+      BOT_STRATEGY_VERSION: ${STRATEGY_VERSION:?Thiếu STRATEGY_VERSION}
+      # Khoá chủ Fernet giải mã key ví (trader/crypto.py). Sinh MỚI cho server
+      # (python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())");
+      # đổi khoá = mọi ví đã thêm không giải mã được → thêm lại ví.
+      TRADER_KEY_ENC_KEY: ${TRADER_KEY_ENC_KEY:?Thiếu TRADER_KEY_ENC_KEY (khoá Fernet, sinh mới cho server)}
+      # Prod không có lựa chọn "log" (như airflow): báo ĐỎ khi lệnh trần / tự tắt ví.
+      ALERT_CHANNEL: telegram
+      ALERT_BOT_TOKEN: ${ALERT_BOT_TOKEN:?Thiếu ALERT_BOT_TOKEN (bot cảnh báo, token mới cho server)}
+      ALERT_CHAT_ID: ${ALERT_CHAT_ID:?Thiếu ALERT_CHAT_ID}
+      # Role riêng (agent/db_roles.py MATRIX): đọc signal_log/advisories, ghi testnet_* + nhịp.
+      POSTGRES_USER: trader_rw
+      POSTGRES_PASSWORD: ${TRADER_DB_PASSWORD:?Thiếu TRADER_DB_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:?Thiếu POSTGRES_DB trong .env}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    logging: *logging
+
 volumes:
   postgres_data:
   huggingface_cache:

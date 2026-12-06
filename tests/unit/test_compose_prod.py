@@ -28,7 +28,7 @@ def _targets(service: dict) -> set[str]:
 
 
 def test_service_prod_khong_mlflow_ollama():
-    assert set(SVC) == {"postgres", "migrate", "airflow", "chroma", "bot"}
+    assert set(SVC) == {"postgres", "migrate", "airflow", "chroma", "bot", "trader"}
 
 
 def test_moi_bien_env_deu_bat_buoc():
@@ -146,6 +146,44 @@ def test_migrate_chay_alembic_roi_cap_quyen_truoc_airflow_bot():
     assert m["restart"] == "no"
     assert set(PASSWORD_ENV.values()) <= set(m["environment"])
     assert all(v.endswith(":ro") for v in m["volumes"])
-    for name in ("airflow", "bot"):
+    for name in ("airflow", "bot", "trader"):
         dep = SVC[name]["depends_on"]["migrate"]
         assert dep["condition"] == "service_completed_successfully", name
+
+
+# --------------------------------------------------------------------------
+# Trader testnet B9 (D-2026-12-05a, Dockerfile.trader)
+# --------------------------------------------------------------------------
+
+
+def test_trader_dung_role_rieng_khong_cong_khong_volume():
+    tr = SVC["trader"]
+    env = tr["environment"]
+    assert tr["build"]["dockerfile"] == "Dockerfile.trader"
+    assert env["POSTGRES_USER"] == PROD_ROLES.trader
+    assert env["POSTGRES_PASSWORD"].startswith("${TRADER_DB_PASSWORD:?")
+    # key ví nằm trong DB (mã hoá); không mount gì, không mở cổng
+    assert "ports" not in tr and "volumes" not in tr
+    assert tr["restart"] == "always"
+
+
+def test_trader_cung_version_voi_bot_va_airflow():
+    # trader/config.py: trade đúng tín hiệu người dùng được gửi → cùng biến SSM
+    env = SVC["trader"]["environment"]
+    assert (
+        env["BOT_STRATEGY_VERSION"] == SVC["bot"]["environment"]["BOT_STRATEGY_VERSION"]
+    )
+    assert env["BOT_STRATEGY_VERSION"].startswith("${STRATEGY_VERSION:?")
+    assert SVC["airflow"]["environment"]["STRATEGY_VERSION"].startswith(
+        "${STRATEGY_VERSION:?"
+    )
+
+
+def test_trader_du_env_bat_buoc_cua_trader_config():
+    from rag.config import DB_ENV_VARS
+    from trader.config import REQUIRED_ENV
+
+    env = SVC["trader"]["environment"]
+    assert set(REQUIRED_ENV) | set(DB_ENV_VARS) <= set(env)
+    assert env["ALERT_CHANNEL"] == "telegram"  # không có lựa chọn "log" ở prod
+    assert {"ALERT_BOT_TOKEN", "ALERT_CHAT_ID"} <= set(env)
