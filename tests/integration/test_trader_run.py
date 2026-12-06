@@ -315,6 +315,22 @@ async def test_chup_so_du_moi_gio_va_ghi_nhip(db_session, sf):
 
 
 @pytest.mark.asyncio
+async def test_tat_het_autotrade_van_ghi_nhip_va_monitor_xanh(db_session, sf):
+    """Pan tắt hết ví (/autotrade) ≠ trader chết: vòng rỗng vẫn ghi nhịp, nên
+    check_trader (đã nối vào dag_monitor) không báo đỏ giả."""
+    from agent import monitor as MON
+
+    await _wallet(db_session, on=False)
+    started = datetime(2025, 12, 3, 9, 0)
+    rep = await cycle(sf, {}, Clock(T), [], started_at=started)
+    assert rep.wallets == 0
+    async with sf() as s:
+        hb = await s.get(M.BotHeartbeat, M.BOT_HEARTBEAT_TRADER)
+        r = await MON.check_trader(s, hb.beat_at + timedelta(minutes=1))
+    assert r.ok, r.detail
+
+
+@pytest.mark.asyncio
 async def test_vong_co_vi_loi_thi_nhip_ghi_loi(db_session, sf):
     wid = await _wallet(db_session)
 

@@ -290,9 +290,9 @@ TRADER_BEAT_MAX_AGE = timedelta(minutes=5)  # vòng trader 60 s → lỡ 5 vòng
 
 
 async def check_trader(session, now: datetime) -> CheckResult:
-    """Nhịp vòng trader testnet (B9). CHƯA nối vào dags/dag_monitor.py: nối ở bước
-    deploy trader (file 19 §11), vì chưa có dòng nhịp = ĐỎ (giống check_bot) và
-    trader chưa chạy ở đâu cố định; nối sớm thì báo đỏ giả mỗi lượt đổi trạng thái."""
+    """Nhịp vòng trader testnet (B9), dag_monitor gọi từ bước deploy trader (file 19
+    §11). Chưa có dòng nhịp = ĐỎ (giống check_bot). Ví 0 cái vẫn ghi nhịp (vòng
+    rỗng) → xanh; tắt hết autotrade không làm check này đỏ."""
     hb = (
         await session.execute(
             select(BotHeartbeat).where(BotHeartbeat.name == BOT_HEARTBEAT_TRADER)

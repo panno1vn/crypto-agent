@@ -236,7 +236,7 @@ def test_epoch_tu_choi_aware():
 
 @pytest.mark.asyncio
 async def test_trader_nhip(factory):
-    """check_trader (B9): CHƯA nối vào dag_monitor (nối khi deploy trader)."""
+    """check_trader (B9); việc nối vào dag_monitor: tests/unit/test_dag_monitor_wiring.py."""
     from trader import store as S
 
     async with factory() as s:
@@ -257,12 +257,3 @@ async def test_trader_nhip(factory):
         assert not r.ok and "lỗi liên tục (KeyError)" in r.detail
         # không đụng dòng nhịp của bot
         assert (await m.check_bot(s, NOW)).detail.startswith("chưa có nhịp")
-
-
-def test_check_trader_chua_noi_vao_dag_monitor():
-    """Nối sớm = đỏ giả trên Airflow local/server khi trader chưa chạy. Test này
-    phải ĐỔI khi deploy trader (file 19 §11), để việc nối là quyết định có chủ ý."""
-    from pathlib import Path
-
-    dag = (Path(__file__).resolve().parents[2] / "dags" / "dag_monitor.py").read_text()
-    assert "check_trader" not in dag

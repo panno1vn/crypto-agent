@@ -5,7 +5,8 @@ Giám sát (agent/monitor.py, docs/MVP_DESIGN.md §3.7) — mỗi 15 phút.
 Check: nến 1h vừa đóng, Telegram nạp tin, tồn đọng sentiment, Chroma ↔
 Postgres, signal_log đủ 5 coin, advisories (thiếu / tỉ lệ lỗi), evaluator quá
 hạn, hash ngày, nhịp bot Telegram (bot chạy ngoài Airflow: chết / vòng lỗi
-liên tục / gửi tin lỗi — tắt bot có chủ đích thì check này đỏ). Đối chiếu
+liên tục / gửi tin lỗi — tắt bot có chủ đích thì check này đỏ), nhịp trader
+testnet B9 (chết / vòng lỗi liên tục; tắt trader có chủ đích cũng đỏ). Đối chiếu
 Binance 48 giờ chỉ ở lượt phút 0-14 (mỗi giờ 1 lần,
 ~20 request). Check ĐỔI trạng thái → gửi cảnh báo (ALERT_CHANNEL); còn check
 đỏ → task ĐỎ.
@@ -63,6 +64,7 @@ def run_monitor():
                     await m.check_evaluator(s, now),
                     await m.check_ledger(s, now),
                     await m.check_bot(s, now),
+                    await m.check_trader(s, now),
                 ]
                 pg = (
                     await s.execute(
