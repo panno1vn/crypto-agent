@@ -6,8 +6,10 @@ tests/integration/test_bot_db.py.
 
 import asyncio
 
+import httpx
 import pytest
 from telegram import Update
+from telegram.error import BadRequest, TimedOut
 
 from bot import texts
 from bot.app import (
@@ -20,7 +22,7 @@ from bot.app import (
     make_sender,
 )
 from bot.config import BotConfigError, load_settings
-from bot.push import UserBlocked, push_loop
+from bot.push import TransientSendError, UserBlocked, push_loop, send_with_retry
 from tests.telegram_fake import FakeTelegram, command_update
 
 SETTINGS = load_settings(
@@ -86,6 +88,56 @@ async def test_sender_doi_forbidden_thanh_userblocked():
         with pytest.raises(UserBlocked):
             await send(8, "xin chào")
     assert fake.sent() == [(7, "xin chào")]
+
+
+@pytest.mark.parametrize(
+    "failure, kind, retry_after",
+    [
+        # HTTPXRequest đổi httpx.TimeoutException thành TimedOut (lỗi 7/12)
+        (TimedOut(), "TimedOut", None),
+        # lỗi lạ ở lớp HTTP → PTB bọc NetworkError("Unknown error …") (lỗi 3/12)
+        (httpx.ConnectError("refused"), "NetworkError←ConnectError", None),
+        ((502, None), "NetworkError", None),
+        ((500, None), "NetworkError", None),
+        ((429, {"retry_after": 3}), "RetryAfter", 3.0),
+    ],
+)
+async def test_sender_doi_loi_tam_thanh_transient(failure, kind, retry_after):
+    fake = FakeTelegram()
+    fake.failures[7] = [failure]
+    app = build_application(SETTINGS, db_down, request=fake, updates_request=fake)
+    async with app:
+        send = make_sender(app)
+        with pytest.raises(TransientSendError) as ei:
+            await send(7, "xin chào")
+        assert ei.value.kind == kind and ei.value.retry_after == retry_after
+        await send(7, "xin chào")  # hàng lỗi hết → lần sau gửi được
+    assert fake.sent() == [(7, "xin chào")]
+
+
+async def test_sender_badrequest_khong_phai_loi_tam():
+    """BadRequest là lớp con của NetworkError trong PTB → dễ bị thử lại nhầm."""
+    fake = FakeTelegram()
+    fake.broken_chats.add(7)
+    app = build_application(SETTINGS, db_down, request=fake, updates_request=fake)
+    async with app:
+        with pytest.raises(BadRequest):
+            await make_sender(app)(7, "xin chào")
+
+
+async def test_gui_lai_qua_sender_that_toi_khi_thanh_cong():
+    fake = FakeTelegram()
+    fake.failures[7] = [TimedOut(), (502, None)]
+    waits = []
+
+    async def sleep(s):
+        waits.append(s)
+
+    app = build_application(SETTINGS, db_down, request=fake, updates_request=fake)
+    async with app:
+        retries = await send_with_retry(make_sender(app), 7, "tin", sleep=sleep)
+    assert retries == 2 and waits == [2.0, 5.0]
+    assert fake.send_attempts[7] == 3 and fake.sent() == [(7, "tin")]
 
 
 async def test_vong_day_tin_loi_mot_vong_van_chay_tiep(caplog):

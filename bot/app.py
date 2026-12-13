@@ -36,7 +36,13 @@ from typing import Any, Optional
 
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from telegram import Bot, Update
-from telegram.error import Forbidden, InvalidToken
+from telegram.error import (
+    BadRequest,
+    Forbidden,
+    InvalidToken,
+    NetworkError,
+    RetryAfter,
+)
 from telegram.ext import (
     Application,
     ApplicationBuilder,
@@ -82,7 +88,7 @@ from bot.logic import (
     parse_lailo_args,
     usage_user_hash,
 )
-from bot.push import UserBlocked, push_loop, utc_now
+from bot.push import TransientSendError, UserBlocked, push_loop, utc_now
 from data_pipeline.logger import get_logger
 from trader import stats as trader_stats
 from trader import store as trader_store
@@ -335,6 +341,16 @@ def make_sender(app: Application):
             await app.bot.send_message(chat_id=user_id, text=text)
         except Forbidden as e:
             raise UserBlocked(str(e)) from e
+        except RetryAfter as e:
+            raise TransientSendError("RetryAfter", float(e.retry_after)) from e
+        except BadRequest:
+            # BadRequest LÀ lớp con của NetworkError trong PTB 21 → phải chặn
+            # trước: lỗi vĩnh viễn (chat không tồn tại, text sai), thử lại vô ích.
+            raise
+        except NetworkError as e:
+            # TimedOut, lỗi kết nối httpx, 5xx (PTB đổi mọi mã lạ thành NetworkError)
+            cause = f"←{type(e.__cause__).__name__}" if e.__cause__ else ""
+            raise TransientSendError(f"{type(e).__name__}{cause}") from e
 
     return send
 

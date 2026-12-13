@@ -21,6 +21,11 @@ class FakeTelegram(BaseRequest):
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.forbidden_chats: set[int] = set()
         self.broken_chats: set[int] = set()
+        # chat → hàng lỗi cho các lần sendMessage KẾ TIẾP, lấy dần từ đầu:
+        # BaseException → raise từ lớp HTTP (như HTTPXRequest khi mất mạng);
+        # (mã HTTP, parameters | None) → Telegram trả lỗi đó. Hết hàng → gửi OK.
+        self.failures: dict[int, list[Any]] = {}
+        self.send_attempts: dict[int, int] = {}
         self.delivered: list[tuple[int, str]] = []
         self._next_id = 1
 
@@ -51,6 +56,14 @@ class FakeTelegram(BaseRequest):
             return self._ok(BOT_USER)
         if api == "sendMessage":
             chat = int(params["chat_id"])
+            self.send_attempts[chat] = self.send_attempts.get(chat, 0) + 1
+            queue = self.failures.get(chat)
+            if queue:
+                f = queue.pop(0)
+                if isinstance(f, BaseException):
+                    raise f
+                code, parameters = f
+                return self._err(code, f"fake error {code}", parameters)
             if chat in self.forbidden_chats:
                 return self._err(403, "Forbidden: bot was blocked by the user")
             if chat in self.broken_chats:
@@ -74,8 +87,12 @@ class FakeTelegram(BaseRequest):
         return 200, json.dumps({"ok": True, "result": result}).encode()
 
     @staticmethod
-    def _err(code: int, desc: str) -> tuple[int, bytes]:
-        body = {"ok": False, "error_code": code, "description": desc}
+    def _err(
+        code: int, desc: str, parameters: Optional[dict[str, Any]] = None
+    ) -> tuple[int, bytes]:
+        body: dict[str, Any] = {"ok": False, "error_code": code, "description": desc}
+        if parameters:
+            body["parameters"] = parameters
         return code, json.dumps(body).encode()
 
 

@@ -25,6 +25,7 @@ import pytest_asyncio
 from sqlalchemy import delete, distinct, func, insert, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from telegram import Update
+from telegram.error import TimedOut
 
 from bot import texts
 from bot.app import build_application, make_alert_bot, make_forwarder, make_sender
@@ -282,6 +283,10 @@ async def test_ketqua_chua_co_du_lieu(sf):
 # --------------------------------------------------------------------------
 
 
+async def no_sleep(_s):
+    pass
+
+
 async def push(sf, fake=None, now=NOW):
     fake = fake or FakeTelegram()
     app = build_application(SETTINGS, sf, request=fake, updates_request=fake)
@@ -292,6 +297,7 @@ async def push(sf, fake=None, now=NOW):
             strategy_version=VERSION,
             consent_sha256=SHA,
             now=now,
+            sleep=no_sleep,
         )
     return report, fake
 
@@ -338,6 +344,24 @@ async def test_day_dung_nguoi_loi_mot_nguoi_khong_dung_vong(sf):
     report2, fake2 = await push(sf)
     assert fake2.sent() == [] and report2.advisories_seen == 0
     assert a_other > a_none
+
+
+async def test_loi_mang_tam_thi_gui_lai_loi_vinh_vien_thi_khong(sf):
+    """Sự cố 3/12 + 7/12: lỗi mạng vài giây làm mất 1 tin (không thử lại)."""
+    await add_user(sf, 1)  # TimedOut 1 lần rồi được
+    await add_user(sf, 2)  # lỗi tạm 3 lần liền → bỏ tin, failed
+    await add_user(sf, 3)  # BadRequest → không thử lại
+    await push(sf)  # đặt mốc
+    _, aid = await add_signal(sf)
+    fake = FakeTelegram()
+    fake.failures[1] = [TimedOut()]
+    fake.failures[2] = [(502, None)] * 3
+    fake.broken_chats.add(3)
+    report, fake = await push(sf, fake)
+    assert [c for c, _ in fake.sent()] == [1]
+    assert fake.send_attempts == {1: 2, 2: 3, 3: 1}
+    assert report.sent == 1 and report.failed == 2 and report.retried == 1 + 2
+    assert await cursor(sf) == aid  # mốc vẫn tiến: không gửi lại ở vòng sau
 
 
 async def test_tin_hieu_cu_khong_day_nhung_moc_van_tien(sf):

@@ -12,6 +12,10 @@ không lặng lẽ mất tin.
 
 Gửi lỗi cho MỘT người không dừng vòng: ghi log, sang người kế. Người chặn bot
 (Telegram trả Forbidden → UserBlocked) được tắt /theodoi để không lỗi mãi.
+Lỗi TẠM (mạng, timeout, 5xx, flood → TransientSendError) được thử lại tối đa
+2 lần, chờ RETRY_DELAYS_S (13/12: 3/12 và 7/12 server mất 1 tin mỗi lần vì
+lỗi mạng vài giây). Timeout không có nghĩa là Telegram chưa nhận → thử lại có
+thể làm người dùng nhận TRÙNG 1 tin: chấp nhận, vì vòng này vốn at-least-once.
 
 Mốc chưa có (lần chạy đầu) → đặt bằng id advisories lớn nhất hiện có, KHÔNG
 gửi lịch sử (người dùng mới không nên nhận hàng trăm tín hiệu cũ). Ghi WARNING.
@@ -51,12 +55,64 @@ PUSH_HEADER = "🔔 TÍN HIỆU VÀO LỆNH MỚI"
 FEEDBACK_BATCH = 20
 FEEDBACK_HEADER = "💬 GÓP Ý BETA"
 
+# Lỗi tạm: thử lại sau 2 s rồi 5 s (tổng 3 lần gửi). RetryAfter của Telegram
+# (flood) dùng đúng số giây nó đòi, nhưng quá trần thì bỏ, không treo vòng.
+RETRY_DELAYS_S: tuple[float, ...] = (2.0, 5.0)
+RETRY_AFTER_CAP_S = 30.0
+
 SendFn = Callable[[int, str], Awaitable[None]]
 ForwardFn = Callable[[str], Awaitable[None]]  # gửi 1 tin vào chat cảnh báo
+SleepFn = Callable[[float], Awaitable[None]]
 
 
 class UserBlocked(Exception):
     """Người dùng đã chặn bot / xóa chat — không gửi được nữa."""
+
+
+class TransientSendError(Exception):
+    """Lỗi tạm (mạng, timeout, 5xx, flood): gửi lại có thể thành công.
+
+    `retry_after`: số giây phía Telegram đòi chờ (RetryAfter), None nếu không có.
+    """
+
+    def __init__(self, kind: str, retry_after: Optional[float] = None) -> None:
+        super().__init__(kind)
+        self.kind = kind
+        self.retry_after = retry_after
+        self.retries_used = 0  # send_with_retry điền khi bỏ cuộc
+
+
+async def send_with_retry(
+    send: SendFn,
+    uid: int,
+    text: str,
+    *,
+    sleep: SleepFn = asyncio.sleep,
+    delays: tuple[float, ...] = RETRY_DELAYS_S,
+) -> int:
+    """Gửi; lỗi tạm thì thử lại theo `delays`. Trả về số lần THỬ LẠI đã dùng.
+
+    Hết lượt (hoặc RetryAfter đòi chờ quá trần) → raise TransientSendError cuối.
+    Lỗi khác (UserBlocked, BadRequest, …) raise ngay, không thử lại.
+    Log chỉ ghi TÊN lớp lỗi, không ghi message (message lỗi HTTP có thể chứa URL).
+    """
+    for retries, delay in enumerate((*delays, None)):
+        try:
+            await send(uid, text)
+            return retries
+        except TransientSendError as e:
+            e.retries_used = retries
+            if delay is None:
+                raise
+            wait = delay if e.retry_after is None else float(e.retry_after)
+            if wait > RETRY_AFTER_CAP_S:
+                raise
+            logger.warning(
+                f"[BOT] gửi cho user {uid} lỗi tạm ({e.kind}) → thử lại sau "
+                f"{wait:g} s (lần {retries + 2}/{len(delays) + 1})"
+            )
+            await sleep(wait)
+    raise AssertionError("không tới được")  # pragma: no cover
 
 
 @dataclass
@@ -67,6 +123,7 @@ class PushReport:
     skipped_stale: list[int] = field(default_factory=list)
     sent: int = 0
     failed: int = 0
+    retried: int = 0  # số lần thử lại vì lỗi tạm (kể cả lần sau đó vẫn lỗi)
     blocked: list[int] = field(default_factory=list)
 
 
@@ -81,6 +138,7 @@ async def push_once(
     strategy_version: str,
     consent_sha256: str,
     now: datetime,
+    sleep: SleepFn = asyncio.sleep,
 ) -> PushReport:
     report = PushReport()
     async with session_factory() as s:
@@ -108,7 +166,7 @@ async def push_once(
                 report.skipped_stale.append(adv.id)
             else:
                 await _send_to_all(
-                    session_factory, send, sig, adv, consent_sha256, now, report
+                    session_factory, send, sig, adv, consent_sha256, now, report, sleep
                 )
                 report.pushed_advisories.append(adv.id)
         async with session_factory() as s:
@@ -117,7 +175,9 @@ async def push_once(
     return report
 
 
-async def _send_to_all(session_factory, send, sig, adv, consent_sha256, now, report):
+async def _send_to_all(
+    session_factory, send, sig, adv, consent_sha256, now, report, sleep
+):
     # Dựng văn bản TRƯỚC khi gửi: dòng sổ lỗi định dạng → raise, mốc không
     # tiến, lỗi lặp lại mỗi phút trong log (không lặng lẽ bỏ tín hiệu).
     text = format_signal(sig, adv, now, header=PUSH_HEADER)
@@ -125,7 +185,7 @@ async def _send_to_all(session_factory, send, sig, adv, consent_sha256, now, rep
         recipients = await db.push_recipients(s, consent_sha256)
     for uid in recipients:
         try:
-            await send(uid, text)
+            report.retried += await send_with_retry(send, uid, text, sleep=sleep)
             report.sent += 1
         except UserBlocked as e:
             logger.warning(f"[BOT] user {uid} chặn bot ({e}) → tắt theo dõi")
@@ -133,6 +193,14 @@ async def _send_to_all(session_factory, send, sig, adv, consent_sha256, now, rep
                 await db.set_subscribed(s, uid, False, now)
                 await s.commit()
             report.blocked.append(uid)
+        except TransientSendError as e:
+            # hết lượt thử lại: KHÔNG gửi lại nữa (mốc vẫn tiến) → nhịp báo đỏ
+            logger.error(
+                f"[BOT] gửi advisory {adv.id} cho user {uid} lỗi tạm ({e.kind}) "
+                f"sau {e.retries_used} lần thử lại — bỏ tin này"
+            )
+            report.retried += e.retries_used
+            report.failed += 1
         except Exception:
             logger.exception(f"[BOT] gửi advisory {adv.id} cho user {uid} lỗi")
             report.failed += 1
