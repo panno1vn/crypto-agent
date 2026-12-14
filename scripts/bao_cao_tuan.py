@@ -28,7 +28,10 @@ về dạng JSON (`json_agg`) rồi mới tính ở Python.
   tới giờ đã qua lượt advisory (HH:35 + biên).
 - Đối chiếu độc lập: chạy `scripts/manual/doi_chieu_evaluator.sql` (mọi dòng
   e2, không lọc version).
-- Sự cố: KHÔNG có trong DB → mục cuối để điền tay từ docs/nhat-ky/.
+- Sự cố: bảng `dag_run` của Airflow (DB `airflow_db`, cũng CHỈ ĐỌC) liệt kê mọi
+  DagRun không success trong tuần (13/12: ghi chú ngày sót 2/5 lượt đỏ — nguồn
+  máy ghi, không dựa trí nhớ). Ảnh hưởng + nguyên nhân vẫn điền tay (đọc log
+  task); sự cố ngoài Airflow (bot, server) cũng điền tay.
 """
 
 from __future__ import annotations
@@ -59,11 +62,19 @@ ADVISORY_DONE_AFTER = timedelta(minutes=45)
 # sổ ngày D chốt lúc D+1 00:30 UTC (dag_ledger_daily); sau D+1 00:45 mà chưa có = thiếu
 LEDGER_DONE_AFTER = timedelta(days=1, minutes=45)
 
-REMOTE_PSQL = (
-    "docker exec -i crypto_postgres sh -c "
-    '\'PGOPTIONS="-c default_transaction_read_only=on" '
-    'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -At -q\''
-)
+
+def remote_psql(db: str) -> str:
+    """Lệnh psql chỉ đọc trong container; `db` là tên DB hoặc biến shell."""
+    return (
+        "docker exec -i crypto_postgres sh -c "
+        '\'PGOPTIONS="-c default_transaction_read_only=on" '
+        f'psql -U "$POSTGRES_USER" -d "{db}" -v ON_ERROR_STOP=1 -At -q\''
+    )
+
+
+REMOTE_PSQL = remote_psql("$POSTGRES_DB")
+# tên cố định trong docker-compose(.prod).yml: POSTGRES_MULTIPLE_DATABASES …,airflow_db
+AIRFLOW_DB = "airflow_db"
 
 _VERSION_RE = re.compile(r"^v\d+(\.\d+)*(-[a-z0-9]+)?$")
 
@@ -79,13 +90,16 @@ def sql_literals(version: str, start: datetime, end: datetime) -> dict[str, str]
     """Literal SQL đã kiểm (SQL đi qua SSH dạng chữ, không có tham số bind)."""
     if not _VERSION_RE.match(version):
         raise ValueError(f"version không hợp lệ: {version!r}")
+    return {"v": f"'{version}'", **_ts_literals(start, end)}
+
+
+def _ts_literals(start: datetime, end: datetime) -> dict[str, str]:
     for t in (start, end):
         if t.tzinfo is not None:
             raise ValueError("start/end phải là naive UTC")
     if not start < end:
         raise ValueError(f"cửa sổ rỗng: {start} → {end}")
     return {
-        "v": f"'{version}'",
         "start": f"TIMESTAMP '{start:%Y-%m-%d %H:%M:%S}'",
         "end": f"TIMESTAMP '{end:%Y-%m-%d %H:%M:%S}'",
     }
@@ -152,12 +166,41 @@ QUERIES = {
 }
 
 
+# dag_run.start_date là timestamptz: so với mốc naive phải nói rõ "mốc là UTC"
+# (AT TIME ZONE 'UTC'), không phụ thuộc TimeZone của phiên psql; trả ra cũng
+# đổi về naive UTC để parse_ts nhận được.
+AIRFLOW_QUERIES = {
+    "dag_run_tong": (
+        "SELECT state, count(*) AS n FROM dag_run"
+        " WHERE start_date >= ({start} AT TIME ZONE 'UTC')"
+        " AND start_date < ({end} AT TIME ZONE 'UTC')"
+        " GROUP BY state ORDER BY state"
+    ),
+    # mọi trạng thái khác success, kể cả running/queued (treo qua hết tuần = sự cố)
+    "dag_run_loi": (
+        "SELECT dag_id, state,"
+        " (execution_date AT TIME ZONE 'UTC') AS execution_date,"
+        " (start_date AT TIME ZONE 'UTC') AS start_date FROM dag_run"
+        " WHERE start_date >= ({start} AT TIME ZONE 'UTC')"
+        " AND start_date < ({end} AT TIME ZONE 'UTC')"
+        " AND state IS DISTINCT FROM 'success'"
+        " ORDER BY start_date, dag_id"
+    ),
+}
+
+
+def _wrap_json(q: str) -> str:
+    return f"SELECT coalesce(json_agg(t), '[]'::json) FROM ({q}) t"
+
+
+def build_airflow_queries(start: datetime, end: datetime) -> dict[str, str]:
+    lit = _ts_literals(start, end)
+    return {name: _wrap_json(q.format(**lit)) for name, q in AIRFLOW_QUERIES.items()}
+
+
 def build_queries(version: str, start: datetime, end: datetime) -> dict[str, str]:
     lit = sql_literals(version, start, end)
-    out = {
-        name: f"SELECT coalesce(json_agg(t), '[]'::json) FROM ({q.format(**lit)}) t"
-        for name, q in QUERIES.items()
-    }
+    out = {name: _wrap_json(q.format(**lit)) for name, q in QUERIES.items()}
     body = DOI_CHIEU_SQL.read_text(encoding="utf-8").rstrip().rstrip(";")
     out["doi_chieu"] = f"SELECT coalesce(json_agg(t), '[]'::json) FROM (\n{body}\n) t"
     return out
@@ -182,10 +225,10 @@ def make_runner(argv: list[str], timeout_s: int = 300) -> Runner:
     return run
 
 
-def ssh_runner(host: str, key: str) -> Runner:
+def ssh_runner(host: str, key: str, remote: str = REMOTE_PSQL) -> Runner:
     return make_runner(
         ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-i", key, host]
-        + [REMOTE_PSQL]
+        + [remote]
     )
 
 
@@ -295,6 +338,8 @@ class Report:
     feedback: int
     monitor: list[dict]
     cross_check: dict
+    dag_run_states: list[dict]
+    dag_run_bad: list[dict]
 
 
 def build_report(
@@ -340,6 +385,10 @@ def build_report(
         feedback=raw["gop_y"][0]["n"],
         monitor=raw["giam_sat"],
         cross_check=raw["doi_chieu"][0],
+        dag_run_states=raw["dag_run_tong"],
+        dag_run_bad=[
+            {**d, "start_date": parse_ts(d["start_date"])} for d in raw["dag_run_loi"]
+        ],
     )
 
 
@@ -556,10 +605,35 @@ def render(r: Report) -> str:
     a("")
 
     # 5. Sự cố
-    a('## 5. Sự cố trong tuần (ĐIỀN TAY từ docs/nhat-ky/, kể cả "không có")')
+    a("## 5. Sự cố trong tuần")
+    a("")
+    if not r.dag_run_states:
+        raise RuntimeError("dag_run trống cả tuần: Airflow không chạy hay sai DB?")
+    tong = ", ".join(f"{d['state']} {d['n']}" for d in r.dag_run_states)
+    a(
+        f"DagRun Airflow bắt đầu trong tuần (bảng `dag_run`, DB `{AIRFLOW_DB}`): "
+        f"{tong}."
+    )
+    a("")
+    if r.dag_run_bad:
+        a(
+            "<!-- ĐIỀN TAY cột Ảnh hưởng + Nguyên nhân: đọc log task của từng lượt "
+            "(dag_monitor: dòng {'…': 'RED'}); gộp các lượt cùng một sự cố. -->"
+        )
+        a("")
+        a("| Bắt đầu (UTC) | DAG | Trạng thái | Ảnh hưởng | Nguyên nhân |")
+        a("|---|---|---|---|---|")
+        for d in r.dag_run_bad:
+            a(
+                f"| {d['start_date']:%d/%m %H:%M} | `{d['dag_id']}` | {d['state']} "
+                "| ĐIỀN TAY | ĐIỀN TAY |"
+            )
+    else:
+        a("Không có DagRun nào khác success.")
     a("")
     a(
-        "<!-- ĐIỀN TAY: mỗi sự cố 1 dòng: thời gian (UTC), ảnh hưởng, nguyên nhân, link nhật ký -->"
+        "<!-- ĐIỀN TAY: sự cố NGOÀI Airflow (bot, server, sổ công khai) từ "
+        'docs/nhat-ky/, kể cả "không có" -->'
     )
     a("")
     return "\n".join(L)
@@ -615,6 +689,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     raw = fetch_all(
         ssh_runner(args.ssh, args.key), build_queries(args.version, start, end)
+    )
+    raw.update(
+        fetch_all(
+            ssh_runner(args.ssh, args.key, remote_psql(AIRFLOW_DB)),
+            build_airflow_queries(start, end),
+        )
     )
     rep = build_report(raw, args.version, start, end, now, tool_commit())
     out.parent.mkdir(parents=True, exist_ok=True)

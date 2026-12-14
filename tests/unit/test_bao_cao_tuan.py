@@ -185,6 +185,8 @@ def _raw(**over):
         "doi_chieu": [
             {"muc": "TONG", "so_tin_hieu": 4, "thieu_nen": 0, "lech_outcome": 0}
         ],
+        "dag_run_tong": [{"state": "success", "n": 3194}],
+        "dag_run_loi": [],
     }
     raw.update(over)
     return raw
@@ -292,3 +294,91 @@ def test_main_khong_ghi_de_file_co_san(tmp_path):
         bc.main(["--ssh", "x@y", "--key", "k", "--version", "v1.0", "--den", "2026-12-07",
                  "--out-dir", str(tmp_path)])  # fmt: skip
     assert f.read_text() == "cu"
+
+
+# ---- mục 5: dag_run ---------------------------------------------------------
+
+
+def test_airflow_queries_moc_utc_ro_rang_va_lay_moi_trang_thai_khac_success():
+    q = bc.build_airflow_queries(START, END)
+    assert set(q) == {"dag_run_tong", "dag_run_loi"}
+    for sql in q.values():
+        assert sql.startswith("SELECT coalesce(json_agg(t), '[]'::json) FROM (")
+        assert f"(TIMESTAMP '{START:%Y-%m-%d %H:%M:%S}' AT TIME ZONE 'UTC')" in sql
+    assert "IS DISTINCT FROM 'success'" in q["dag_run_loi"]
+    assert "(start_date AT TIME ZONE 'UTC') AS start_date" in q["dag_run_loi"]
+    with pytest.raises(ValueError):
+        bc.build_airflow_queries(END, START)
+
+
+def test_remote_psql_airflow_chi_doc_dung_db():
+    cmd = bc.remote_psql(bc.AIRFLOW_DB)
+    assert '-d "airflow_db"' in cmd and "default_transaction_read_only=on" in cmd
+    assert bc.REMOTE_PSQL == bc.remote_psql("$POSTGRES_DB")
+
+
+def test_muc_5_liet_ke_moi_dag_run_khong_success():
+    md = _md(
+        _raw(
+            dag_run_tong=[{"state": "failed", "n": 2}, {"state": "success", "n": 3197}],
+            dag_run_loi=[
+                {"dag_id": "dag_monitor", "state": "failed",
+                 "execution_date": "2026-12-07T11:30:00",
+                 "start_date": "2026-12-07T11:45:00.91258"},
+                {"dag_id": "dag_monitor", "state": "failed",
+                 "execution_date": "2026-12-07T11:45:00",
+                 "start_date": "2026-12-07T12:00:00.807058"},
+            ],
+        )
+    )  # fmt: skip
+    sec5 = md.split("## 5.")[1]
+    assert "failed 2, success 3197" in sec5
+    assert "| 07/12 11:45 | `dag_monitor` | failed | ĐIỀN TAY | ĐIỀN TAY |" in sec5
+    assert "| 07/12 12:00 | `dag_monitor` | failed |" in sec5
+    assert "NGOÀI Airflow" in sec5
+
+
+def test_muc_5_khong_co_loi_van_ghi_tong_va_nhac_su_co_ngoai_airflow():
+    sec5 = _md(_raw()).split("## 5.")[1]
+    assert "success 3194" in sec5 and "Không có DagRun nào khác success." in sec5
+    assert "ĐIỀN TAY: sự cố NGOÀI Airflow" in sec5
+
+
+def test_muc_5_dag_run_trong_ca_tuan_thi_raise():
+    with pytest.raises(RuntimeError, match="dag_run trống"):
+        _md(_raw(dag_run_tong=[]))
+
+
+def test_muc_5_thoi_gian_co_mui_gio_thi_raise():
+    bad = [{"dag_id": "x", "state": "failed", "execution_date": "2026-12-07T11:30:00",
+            "start_date": "2026-12-07T11:45:00+00:00"}]  # fmt: skip
+    with pytest.raises(ValueError, match="múi giờ"):
+        _md(_raw(dag_run_tong=[{"state": "failed", "n": 1}], dag_run_loi=bad))
+
+
+def test_main_truy_van_ca_hai_db_va_ghi_muc_5(tmp_path, monkeypatch):
+    """SSH là phụ thuộc mạng → thay runner + fetch_all; phần còn lại chạy thật."""
+    raw = _raw(
+        dag_run_tong=[{"state": "failed", "n": 1}, {"state": "success", "n": 9}],
+        dag_run_loi=[{"dag_id": "dag_monitor", "state": "failed",
+                      "execution_date": "2026-12-07T11:30:00",
+                      "start_date": "2026-12-06T11:45:00"}],
+    )  # fmt: skip
+    calls = []
+
+    def fake_ssh_runner(host, key, remote=bc.REMOTE_PSQL):
+        return remote
+
+    def fake_fetch_all(run, queries):
+        calls.append((run, sorted(queries)))
+        return {k: raw[k] for k in queries}
+
+    monkeypatch.setattr(bc, "ssh_runner", fake_ssh_runner)
+    monkeypatch.setattr(bc, "fetch_all", fake_fetch_all)
+    monkeypatch.setattr(bc, "tool_commit", lambda: "abc1234")
+    bc.main(["--ssh", "x@y", "--key", "k", "--version", "v1.0", "--den", "2026-12-07",
+             "--out-dir", str(tmp_path)])  # fmt: skip
+    assert calls[1] == (bc.remote_psql("airflow_db"), ["dag_run_loi", "dag_run_tong"])
+    assert calls[0][0] == bc.REMOTE_PSQL and "dag_run_tong" not in calls[0][1]
+    md = (tmp_path / "2026-12-07_tuan_v1.0.md").read_text(encoding="utf-8")
+    assert "failed 1, success 9" in md and "| 06/12 11:45 | `dag_monitor` |" in md
