@@ -3,85 +3,204 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Nơi đọc status.json. Local: file cạnh trang (trader.publish --out site/status.json).
+     GitHub Pages: workflow pages.yml thay bằng URL CloudFront (vars.STATUS_URL). -->
+<meta name="status-url" content="status.json">
 <title>crypto-agent: thực thi tín hiệu trên Binance Futures Testnet</title>
 <style>
   :root {
-    --bg: #fafaf9; --fg: #1c1917; --muted: #78716c; --line: #e7e5e4;
-    --card: #ffffff; --ok: #15803d; --bad: #b91c1c; --na: #a8a29e; --warn: #b45309;
+    color-scheme: light;
+    --page: #f6f8fb; --surface: #ffffff;
+    --ink: #0b2545; --ink-2: #5b6b82;
+    --grid: #e7ebf1; --border: rgba(11,37,69,0.08);
+    --good: #006c10; --bad: #b42324; --warn: #8a5a00; --na: #9aa7ba;
+    --accent: #5b3df5; --fresh: rgba(91,61,245,.14);
+    --shadow: 0 30px 60px -20px rgba(28,38,80,.28), 0 16px 32px -16px rgba(0,0,0,.20);
+    --shadow-sm: 0 12px 28px -14px rgba(28,38,80,.22), 0 4px 10px -6px rgba(0,0,0,.10);
+    --g1: #7b5cff; --g2: #ff5fa2; --g3: #ffb36b; --g4: #6fe3ff;
+    --hero-ink: #0b2545;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #1c1917; --fg: #f5f5f4; --muted: #a8a29e; --line: #44403c;
-      --card: #292524; --ok: #4ade80; --bad: #f87171; --na: #78716c; --warn: #fbbf24;
+      color-scheme: dark;
+      --page: #0b0f17; --surface: #151b26;
+      --ink: #eef2f8; --ink-2: #9aa7ba;
+      --grid: #263042; --border: rgba(255,255,255,0.08);
+      --good: #53c556; --bad: #eb6263; --warn: #e5b53a; --na: #5f6b7d;
+      --accent: #9b8cff; --fresh: rgba(155,140,255,.18);
+      --shadow: 0 30px 60px -20px rgba(0,0,0,.70), 0 16px 32px -16px rgba(0,0,0,.55);
+      --shadow-sm: 0 12px 28px -14px rgba(0,0,0,.60), 0 4px 10px -6px rgba(0,0,0,.40);
+      --g1: #3b1fa8; --g2: #9b1c63; --g3: #a3541c; --g4: #136b85;
+      --hero-ink: #ffffff;
     }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--fg);
-         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  main { max-width: 1100px; margin: 0 auto; padding: 24px 16px 64px; }
-  h1 { font-size: 22px; margin: 0 0 4px; }
-  h2 { font-size: 17px; margin: 32px 0 8px; }
-  p.lead { color: var(--muted); margin: 0 0 16px; }
-  .bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
-  .chip { border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px;
-          font-size: 13px; background: var(--card); }
-  .chip.ok { color: var(--ok); border-color: currentColor; }
-  .chip.bad { color: var(--bad); border-color: currentColor; }
-  .chip.warn { color: var(--warn); border-color: currentColor; }
-  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
-  .tile { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
-  .tile .k { color: var(--muted); font-size: 13px; }
-  .tile .v { font-size: 26px; font-variant-numeric: tabular-nums; margin-top: 2px; }
-  .tile .d { color: var(--muted); font-size: 12px; margin-top: 4px; }
-  table { width: 100%; border-collapse: collapse; background: var(--card);
-          border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line);
+  body { margin: 0; background: var(--page); color: var(--ink);
+         font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         -webkit-font-smoothing: antialiased; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code { font-size: 12px; overflow-wrap: anywhere; }
+
+  /* ---------- hero: cùng kiểu trang kết quả ---------- */
+  .hero { position: relative; overflow: hidden; padding: 48px 20px 96px; }
+  .hero::before {
+    content: ""; position: absolute; inset: -40% -10% 30% -10%;
+    background:
+      radial-gradient(40% 60% at 15% 40%, var(--g1), transparent 70%),
+      radial-gradient(35% 55% at 45% 30%, var(--g2), transparent 70%),
+      radial-gradient(35% 60% at 75% 45%, var(--g3), transparent 70%),
+      radial-gradient(30% 50% at 95% 20%, var(--g4), transparent 70%),
+      linear-gradient(100deg, var(--g1), var(--g2) 45%, var(--g3) 75%, var(--g4));
+    transform: skewY(-9deg); transform-origin: top left; z-index: 0;
+  }
+  .wrap { position: relative; z-index: 1; max-width: 1080px; margin: 0 auto; }
+  .hero-grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 40px; align-items: center; }
+  .pill { display: inline-flex; gap: 8px; align-items: center; padding: 4px 12px 4px 6px;
+          border-radius: 999px; background: rgba(255,255,255,.28); color: var(--hero-ink);
+          font-size: 13px; font-weight: 600; backdrop-filter: blur(6px);
+          border: 1px solid rgba(255,255,255,.35); }
+  .pill .dot { width: 20px; height: 20px; border-radius: 50%; background: var(--surface);
+               display: grid; place-items: center; font-size: 11px; color: var(--good); }
+  .pill.err .dot { color: var(--bad); }
+  .pill:not(.err) .dot { animation: beat 2s ease-in-out infinite; }
+  @keyframes beat { 50% { box-shadow: 0 0 0 5px rgba(255,255,255,.35); } }
+  h1 { font-size: clamp(34px, 5.4vw, 60px); line-height: 1.04; letter-spacing: -0.03em;
+       font-weight: 800; color: var(--hero-ink); margin: 20px 0 16px; }
+  .lead { color: var(--hero-ink); opacity: .88; font-size: 16px; max-width: 540px; margin: 0 0 22px; }
+  .cta { display: flex; gap: 12px; flex-wrap: wrap; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 10px 18px; border-radius: 999px;
+         font-weight: 600; font-size: 14px; }
+  .btn.primary { background: var(--ink); color: var(--page); }
+  .btn.ghost { background: rgba(255,255,255,.55); color: #0b2545; }
+  .btn:hover { text-decoration: none; filter: brightness(1.08); }
+
+  .stack { position: relative; min-height: 320px; }
+  .float { position: absolute; background: var(--surface); border-radius: 18px; box-shadow: var(--shadow);
+           border: 1px solid var(--border); padding: 18px 20px; }
+  .float.main { left: 0; top: 44px; width: 330px; z-index: 2; }
+  .float.back { right: 0; top: 0; width: 250px; z-index: 1; padding-left: 60px; }
+  .float.small { right: 16px; bottom: 0; width: 220px; z-index: 3; }
+  .k { color: var(--ink-2); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  .big { font-size: 36px; font-weight: 750; letter-spacing: -0.02em; line-height: 1.1; margin: 6px 0 4px; }
+  .mid { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .muted { color: var(--ink-2); font-size: 13px; }
+
+  /* ---------- nội dung ---------- */
+  .content { max-width: 1080px; margin: -40px auto 0; padding: 0 20px 72px; position: relative; z-index: 2; }
+  h2 { font-size: 22px; letter-spacing: -0.01em; margin: 40px 0 12px; }
+  .card { background: var(--surface); border-radius: 18px; box-shadow: var(--shadow-sm);
+          border: 1px solid var(--border); padding: 16px 18px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { border-radius: 999px; padding: 3px 11px; font-size: 12px; font-weight: 600;
+          background: var(--grid); color: var(--ink); }
+  .chip.ok { color: var(--good); } .chip.bad { color: var(--bad); } .chip.warn { color: var(--warn); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+  .tile { background: var(--surface); border-radius: 18px; box-shadow: var(--shadow-sm);
+          border: 1px solid var(--border); padding: 16px 18px; }
+  .tile .k { color: var(--ink-2); font-size: 12px; }
+  .tile .v { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 4px; }
+  .tile .d { color: var(--ink-2); font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--grid);
            font-size: 13px; vertical-align: top; }
-  th { color: var(--muted); font-weight: 500; }
-  td.num { font-variant-numeric: tabular-nums; }
+  tbody tr:last-child td { border-bottom: 0; }
+  th { color: var(--ink-2); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
+  td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
   tr.row { cursor: pointer; }
-  tr.row:hover { background: color-mix(in srgb, var(--line) 40%, transparent); }
-  tr.detail td { background: var(--bg); }
-  .ok { color: var(--ok); } .bad { color: var(--bad); } .na { color: var(--na); }
-  td.codes span { margin-right: 4px; }
-  .empty { color: var(--muted); font-style: italic; padding: 10px; }
-  .note { color: var(--muted); font-size: 13px; }
+  tr.row:hover { background: color-mix(in srgb, var(--grid) 55%, transparent); }
+  tr.fresh { animation: fresh 6s ease-out; }
+  @keyframes fresh { 0%, 40% { background: var(--fresh); } 100% { background: transparent; } }
+  tr.detail > td { background: var(--page); }
+  tr.detail table { margin: 6px 0 12px; }
+  .ok { color: var(--good); } .bad { color: var(--bad); } .na { color: var(--na); }
+  td.codes span { margin-right: 5px; }
+  .empty { color: var(--ink-2); font-style: italic; padding: 10px; }
+  .note { color: var(--ink-2); font-size: 13px; }
   .scroll { overflow-x: auto; }
-  code { font-size: 12px; }
-  #err { color: var(--bad); }
+  #err { color: var(--bad); font-weight: 600; margin-top: 10px; }
+  #err:empty { display: none; }
+  ul.note li { margin: 4px 0; }
+  footer { color: var(--ink-2); font-size: 13px; text-align: center; padding: 24px 20px 48px; }
+  @media (prefers-reduced-motion: reduce) {
+    .pill .dot, tr.fresh { animation: none; }
+    tr.fresh { background: var(--fresh); }
+  }
+  @media (max-width: 860px) {
+    .hero-grid { grid-template-columns: 1fr; }
+    .stack { min-height: 0; display: grid; gap: 14px; }
+    .float { position: static; width: auto !important; padding-left: 20px !important; }
+  }
 </style>
 </head>
 <body>
-<main>
-  <h1>Thực thi tín hiệu trên Binance Futures Testnet</h1>
-  <p class="lead">Mỗi tín hiệu gửi cho người dùng có đúng một quyết định của trader. Mỗi lệnh có một phiếu kiểm C1–C9 do code tính từ bản ghi. Trang này chứng minh trader <b>làm đúng luật đã viết trước</b>, không chứng minh lợi nhuận.</p>
+<header class="hero">
+  <div class="wrap hero-grid">
+    <div>
+      <span class="pill" id="pill"><span class="dot" id="pill-dot" aria-hidden="true">…</span><span id="pilltext" role="status">Đang tải trạng thái trader…</span></span>
+      <h1>Mỗi tín hiệu, một quyết định — xem trực tiếp.</h1>
+      <p class="lead">Trader tự động của <b>crypto-agent</b> thực thi tín hiệu trên <b>Binance Futures Testnet</b> (tiền ảo).
+        Mỗi lệnh có phiếu kiểm C1–C9 do code tính từ bản ghi. Trang tự cập nhật khoảng mỗi 15 giây.
+        Trang này chứng minh trader <b>làm đúng luật đã viết trước</b>, không chứng minh lợi nhuận.</p>
+      <div class="cta">
+        <a class="btn primary" href="../">Kết quả forward test ›</a>
+        <a class="btn ghost" href="https://github.com/panno1vn/crypto-agent-ledger">Sổ tín hiệu công khai ›</a>
+      </div>
+    </div>
+    <div class="stack" aria-label="Tóm tắt trực tiếp">
+      <div class="float back">
+        <div class="k">Vị thế đang mở</div>
+        <div class="mid" id="h-open">—</div>
+        <div class="k" style="margin-top:12px">Qua đủ C2–C9</div>
+        <div class="mid" id="h-c">—</div>
+        <div class="muted">lệnh đã kết thúc</div>
+      </div>
+      <div class="float main">
+        <div class="k">Quyết định mới nhất</div>
+        <div class="big" id="h-last">—</div>
+        <div class="muted" id="h-last-d"></div>
+      </div>
+      <div class="float small">
+        <div class="k">Dữ liệu cập nhật</div>
+        <div class="mid" id="h-upd">—</div>
+        <div class="muted">chưa niêm phong, chưa có hash</div>
+      </div>
+    </div>
+  </div>
+</header>
 
-  <div class="bar" id="statusbar"><span class="chip">đang tải…</span></div>
-  <div id="err"></div>
+<main class="content">
+  <div class="card">
+    <div class="bar" id="statusbar"><span class="chip">đang tải…</span></div>
+    <div id="err" role="alert"></div>
+  </div>
 
   <h2>Tuân thủ</h2>
   <div class="tiles" id="tiles"></div>
 
   <h2>Vị thế đang mở</h2>
-  <div class="scroll" id="open"></div>
+  <div class="card scroll" id="open"></div>
 
   <h2>Tín hiệu → hành động <span class="note" id="tl-note"></span></h2>
-  <p class="note">Bấm vào một dòng để xem phiếu kiểm và các sự kiện theo thời gian.</p>
-  <div class="scroll" id="timeline"></div>
+  <p class="note">Bấm vào một dòng để xem phiếu kiểm và các sự kiện theo thời gian. Dòng mới hoặc vừa đổi hành động được tô sáng.</p>
+  <div class="card scroll" id="timeline"></div>
 
   <h2>Số dư (phụ, tiền ảo)</h2>
-  <div class="scroll" id="balance"></div>
+  <div class="card scroll" id="balance"></div>
 
   <h2>Tự kiểm và giới hạn</h2>
-  <ul class="note">
-    <li>Sổ tín hiệu công khai, hash nối chuỗi theo ngày: <a href="https://github.com/panno1vn/crypto-agent-ledger">panno1vn/crypto-agent-ledger</a>.</li>
-    <li>Dữ liệu trên trang này <b>chưa niêm phong</b>: cập nhật mỗi phút từ database, chưa có hash.</li>
-    <li>Testnet là tiền ảo. Giá và thanh khoản có thể lệch thị trường thật, nên lãi/lỗ ở đây không chứng minh chiến lược kiếm được tiền thật.</li>
-    <li>"Tuân thủ 100 %" chỉ chứng minh trader làm đúng luật do chính dự án viết ra, không chứng minh luật đó tốt.</li>
-    <li>Ngưỡng C7/C8/C9 đang là ngưỡng <b>tạm</b>, sẽ chốt sau khi đo vài ngày chạy thật.</li>
-    <li>Không phải lời khuyên đầu tư.</li>
-  </ul>
+  <div class="card">
+    <ul class="note">
+      <li>Sổ tín hiệu công khai, hash nối chuỗi theo ngày: <a href="https://github.com/panno1vn/crypto-agent-ledger">panno1vn/crypto-agent-ledger</a>.</li>
+      <li>Dữ liệu trên trang này <b>chưa niêm phong</b>: đọc từ database khoảng mỗi 15 giây, chưa có hash.</li>
+      <li>Testnet là tiền ảo. Giá và thanh khoản có thể lệch thị trường thật, nên lãi/lỗ ở đây không chứng minh chiến lược kiếm được tiền thật.</li>
+      <li>"Tuân thủ 100 %" chỉ chứng minh trader làm đúng luật do chính dự án viết ra, không chứng minh luật đó tốt.</li>
+      <li>Ngưỡng C7/C8/C9 đang là ngưỡng <b>tạm</b>, sẽ chốt sau khi đo vài ngày chạy thật.</li>
+      <li>Trang chỉ đọc: không có nút đặt lệnh, không nhận dữ liệu từ người xem.</li>
+    </ul>
+  </div>
 </main>
+<footer>Không phải lời khuyên đầu tư.</footer>
 <script src="app.js"></script>
 </body>
 </html>

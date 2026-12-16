@@ -1,15 +1,26 @@
-// site/app.js — đọc status.json (trader/publish.py) mỗi 30 s và vẽ trang.
+// site/app.js — đọc status.json (trader/publish.py) mỗi 15 s và vẽ trang.
 // Dữ liệu CHỈ gán qua textContent (không innerHTML): chuỗi từ DB/sàn không
 // thể chèn HTML vào trang.
 "use strict";
 
-const STATUS_URL = "status.json";
-const REFRESH_MS = 30000;
+// Địa chỉ status.json đọc từ <meta name="status-url"> trong index.html:
+// chạy local = "status.json" cạnh trang; trên GitHub Pages workflow thay bằng
+// URL CloudFront (vars.STATUS_URL). Thiếu meta → báo lỗi, không đoán địa chỉ.
+const META = document.querySelector('meta[name="status-url"]');
+const STATUS_URL = META && META.content.trim() ? META.content.trim() : null;
+// publisher đẩy S3 mỗi 15 s, CloudFront giữ bản tối đa 10 s → đọc mỗi 15 s.
+const REFRESH_MS = 15000;
 // Nhịp trader cũ hơn mức này → coi như chết (cùng ngưỡng check_trader: 5 phút).
 const BEAT_STALE_S = 300;
+// File cũ hơn mức này → publisher hoặc S3 có vấn đề (12 lần đẩy liền trượt).
+const FILE_STALE_S = 180;
 const SCHEMA = 1;
 const CODES = ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9"];
 const open = new Set(); // signal_id đang mở phiếu, giữ qua các lần tải lại
+// signal_id → chữ "hành động" lần vẽ trước. Dòng mới hoặc đổi hành động (vào
+// lệnh, đóng lệnh…) được tô sáng một lần để người xem thấy ngay thay đổi.
+const seen = new Map();
+let fresh = new Set();
 
 function el(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -65,7 +76,7 @@ function statusBar(st, now) {
     el("span", { class: "chip warn" }, "Binance Futures Testnet: tiền ảo"),
     el("span", { class: "chip" + (st.wallet.autotrade ? "" : " warn") }, `ví ${st.wallet.name}: auto-trade ${st.wallet.autotrade ? "BẬT" : "TẮT"}`),
     el("span", { class: "chip warn" }, "dữ liệu chưa niêm phong"),
-    el("span", { class: "chip" + (fileAge > 180 ? " bad" : "") }, `cập nhật ${ago(st.generated_at, now)}`),
+    el("span", { class: "chip" + (fileAge > FILE_STALE_S ? " bad" : "") }, `cập nhật ${ago(st.generated_at, now)}`),
   ];
 }
 
@@ -122,7 +133,7 @@ function timelineTable(st) {
   for (const t of st.timeline) {
     const by = Object.fromEntries(t.ticket.checks.map((c) => [c.code, c.ok]));
     const toggle = () => { open.has(t.signal_id) ? open.delete(t.signal_id) : open.add(t.signal_id); render(last); };
-    rows.push(el("tr", { class: "row", onclick: toggle },
+    rows.push(el("tr", { class: "row" + (fresh.has(t.signal_id) ? " fresh" : ""), onclick: toggle },
       el("td", {}, vn(t.as_of)), el("td", {}, String(t.signal_id)), el("td", {}, t.coin), el("td", {}, t.direction),
       el("td", { class: "num" }, `${t.entry_price} / SL ${t.stop_loss} / TP ${t.take_profit}`),
       el("td", {}, action(t)),
@@ -141,9 +152,38 @@ function balanceTable(st) {
 
 let last = null;
 
+// Tìm dòng mới/đổi hành động so với lần tải trước. Lần tải đầu không tô gì.
+function diff(st) {
+  const first = seen.size === 0;
+  fresh = new Set();
+  for (const t of st.timeline) {
+    const a = action(t);
+    if (!first && seen.get(t.signal_id) !== a) fresh.add(t.signal_id);
+    seen.set(t.signal_id, a);
+  }
+}
+
+function hero(st, now) {
+  const set = (id, text) => { document.getElementById(id).textContent = text; };
+  const hb = st.heartbeat;
+  const alive = hb.last_ok_at && (now - new Date(hb.last_ok_at).getTime()) / 1000 <= BEAT_STALE_S;
+  const pill = document.getElementById("pill");
+  pill.classList.toggle("err", !alive);
+  set("pill-dot", alive ? "●" : "✗");
+  set("pilltext", alive ? `Trader đang chạy · vòng ok ${ago(hb.last_ok_at, now)}` : `Trader KHÔNG chạy · vòng ok cuối ${ago(hb.last_ok_at, now)}`);
+  const t = st.timeline[0];
+  set("h-last", t ? `${t.coin} ${t.direction}` : "—");
+  set("h-last-d", t ? `${action(t)} · as_of ${vn(t.as_of)} VN` : "chưa có tín hiệu trong khoảng hiển thị");
+  set("h-open", String(st.open_positions.length));
+  const c = st.compliance;
+  set("h-c", `${c.fully_passed} / ${c.checked}`);
+  set("h-upd", ago(st.generated_at, now));
+}
+
 function render(st) {
   const now = Date.now();
   const set = (id, ...kids) => document.getElementById(id).replaceChildren(...kids.flat());
+  hero(st, now);
   set("statusbar", statusBar(st, now));
   set("tiles", tiles(st));
   set("open", openTable(st, now));
@@ -152,20 +192,53 @@ function render(st) {
   set("balance", balanceTable(st));
 }
 
+function showErr(text) {
+  document.getElementById("err").textContent = text;
+  if (!last) {
+    document.getElementById("pill").classList.add("err");
+    document.getElementById("pill-dot").textContent = "✗";
+    document.getElementById("pilltext").textContent = "Không đọc được dữ liệu trader";
+  }
+}
+
+let busy = false;
+
 async function load() {
+  if (busy) return; // lần trước chưa xong (mạng chậm) → không chồng request
+  busy = true;
   try {
     const r = await fetch(STATUS_URL, { cache: "no-store" });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const st = await r.json();
     // Trang không đoán: schema khác → báo lỗi, không vẽ số sai.
     if (st.schema !== SCHEMA) throw new Error(`schema ${st.schema} ≠ ${SCHEMA}`);
+    // timeline được publish xếp mới → cũ; hero lấy dòng đầu làm "quyết định mới nhất".
+    diff(st);
     last = st;
     document.getElementById("err").textContent = "";
     render(st);
   } catch (e) {
-    document.getElementById("err").textContent = `Không đọc được ${STATUS_URL}: ${e.message}` + (last ? " (đang hiện bản trước)" : "");
+    showErr(`Không đọc được ${STATUS_URL}: ${e.message}` + (last ? " (đang hiện bản trước)" : ""));
+  } finally {
+    busy = false;
   }
 }
 
-load();
-setInterval(load, REFRESH_MS);
+// Chỉ đọc khi tab đang hiện: tab ẩn không tốn request (mỗi request là 1 GET
+// CloudFront). Quay lại tab → đọc ngay, không đợi hết nhịp.
+let timer = null;
+function schedule() {
+  clearInterval(timer);
+  timer = null;
+  if (document.visibilityState === "visible") {
+    load();
+    timer = setInterval(load, REFRESH_MS);
+  }
+}
+
+if (!STATUS_URL) {
+  showErr('Trang thiếu <meta name="status-url">: không biết đọc status.json ở đâu.');
+} else {
+  document.addEventListener("visibilitychange", schedule);
+  schedule();
+}
