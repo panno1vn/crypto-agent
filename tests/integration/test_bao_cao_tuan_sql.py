@@ -4,13 +4,16 @@ tests/integration/test_bao_cao_tuan_sql.py
 Các câu SQL của scripts/bao_cao_tuan.py trên Postgres test thật (schema từ
 models): chạy được dưới default_transaction_read_only=on như trên server, lọc
 đúng version / cửa sổ / evaluated_ts, và không trả định danh người dùng.
+Câu SQL `dag_run` (DB airflow_db trên server) chạy trên bảng `dag_run` tối
+thiểu tạo tay, cùng kiểu cột với Airflow 2.8 (đọc information_schema của
+airflow_db local 16/12: varchar + timestamptz).
 """
 
 import json
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import insert
+from sqlalchemy import insert, text
 
 from data_pipeline.models import (
     Advisory,
@@ -159,13 +162,15 @@ async def _seed(s):
     await s.commit()
 
 
-async def _fetch(s, queries):
+async def _fetch(s, queries, tz=None):
     # Chỉ đọc cho ĐÚNG transaction này (server dùng PGOPTIONS cho cả phiên;
     # ở test, SET default_… sẽ dính vào kết nối trong pool → fixture không
-    # DROP được bảng lúc dọn).
+    # DROP được bảng lúc dọn). tz: TimeZone của phiên, cũng chỉ trong transaction.
     out = {}
     conn = await s.connection()
     await conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+    if tz:
+        await conn.exec_driver_sql(f"SET LOCAL TIME ZONE '{tz}'")
     ro = await conn.exec_driver_sql("SHOW transaction_read_only")
     assert ro.scalar() == "on"
     for name, sql in queries.items():
@@ -175,10 +180,88 @@ async def _fetch(s, queries):
     return out
 
 
+# Mốc ghi theo +07 (giờ VN): START = 30/11 07:00+07, END = 07/12 07:00+07.
+VN = timezone(timedelta(hours=7))
+_DAG_RUN_ROWS = [
+    (
+        "dag_a",
+        "success",
+        datetime(2026, 11, 30, 6, 59, 59, tzinfo=VN),
+    ),  # trước START → bỏ
+    ("dag_a", "success", datetime(2026, 11, 30, 7, tzinfo=VN)),  # đúng START → lấy
+    ("dag_monitor", "failed", datetime(2026, 12, 3, 17, 15, tzinfo=VN)),  # 10:15 UTC
+    ("dag_b", "running", datetime(2026, 12, 5, 9, tzinfo=timezone.utc)),  # treo = sự cố
+    (
+        "dag_a",
+        "success",
+        datetime(2026, 12, 7, 6, 59, 59, tzinfo=VN),
+    ),  # trước END → lấy
+    ("dag_a", "success", datetime(2026, 12, 7, 7, tzinfo=VN)),  # đúng END → bỏ
+]
+
+
+async def _tao_dag_run(s):
+    # Bảng của Airflow, không có trong Base.metadata → fixture không tạo/xoá.
+    await s.execute(
+        text(
+            "CREATE TABLE dag_run (dag_id varchar(250) NOT NULL,"
+            " run_id varchar(250) NOT NULL, state varchar(50),"
+            " execution_date timestamptz NOT NULL, start_date timestamptz)"
+        )
+    )
+    for i, (dag_id, state, start) in enumerate(_DAG_RUN_ROWS):
+        await s.execute(
+            text("INSERT INTO dag_run VALUES" " (:d, :r, :st, :t, :t)"),
+            {"d": dag_id, "r": f"r{i}", "st": state, "t": start},
+        )
+    await s.commit()
+
+
+@pytest.mark.asyncio
+async def test_sql_dag_run_moc_utc_khong_phu_thuoc_timezone_phien(db_session):
+    await _tao_dag_run(db_session)
+    try:
+        # Phiên đặt giờ VN: bỏ "AT TIME ZONE 'UTC'" thì mốc TIMESTAMP bị hiểu
+        # là giờ VN → cửa sổ lệch 7 giờ → 2 dòng biên đổi chiều.
+        raw = await _fetch(
+            db_session, bc.build_airflow_queries(START, END), tz="Asia/Ho_Chi_Minh"
+        )
+    finally:
+        await db_session.execute(text("DROP TABLE dag_run"))
+        await db_session.commit()
+
+    assert raw["dag_run_tong"] == [
+        {"state": "failed", "n": 1},
+        {"state": "running", "n": 1},
+        {"state": "success", "n": 2},
+    ]
+    assert raw["dag_run_loi"] == [
+        {
+            "dag_id": "dag_monitor",
+            "state": "failed",
+            "execution_date": "2026-12-03T10:15:00",
+            "start_date": "2026-12-03T10:15:00",
+        },
+        {
+            "dag_id": "dag_b",
+            "state": "running",
+            "execution_date": "2026-12-05T09:00:00",
+            "start_date": "2026-12-05T09:00:00",
+        },
+    ]
+
+
 @pytest.mark.asyncio
 async def test_sql_bao_cao_loc_dung_va_chay_duoc_khi_chi_doc(db_session):
     await _seed(db_session)
-    raw = await _fetch(db_session, bc.build_queries("v1.0", START, END))
+    await _tao_dag_run(db_session)
+    try:
+        # Gộp 2 nguồn đúng như main(): DB ứng dụng + DB airflow_db.
+        raw = await _fetch(db_session, bc.build_queries("v1.0", START, END))
+        raw.update(await _fetch(db_session, bc.build_airflow_queries(START, END)))
+    finally:
+        await db_session.execute(text("DROP TABLE dag_run"))
+        await db_session.commit()
 
     assert raw["dau_version"] == [{"dau": "2026-11-29T18:00:00"}]
     assert sorted(r["id"] for r in raw["tin_hieu"]) == [1, 2, 3, 4]
@@ -210,3 +293,5 @@ async def test_sql_bao_cao_loc_dung_va_chay_duoc_khi_chi_doc(db_session):
     md = bc.render(rep)
     assert "4 tín hiệu, 2 có lệnh" in md
     assert "2 tín hiệu đã chấm; 1 lệnh" in md
+    assert "failed 1, running 1, success 2" in md
+    assert "| 03/12 10:15 | `dag_monitor` | failed |" in md
