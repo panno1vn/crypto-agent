@@ -263,6 +263,35 @@ services:
         condition: service_completed_successfully
     logging: *logging
 
+  publisher:
+    # Trang trader công khai (file 19 D5, Pan chọn 16/12: S3 + CloudFront, chỉ
+    # hiển thị): mỗi 15 s dựng status.json của ví CÔNG KHAI và đẩy lên bucket S3
+    # RIÊNG (private, chỉ CloudFront đọc qua OAC). Cùng image trader nhưng KHÔNG
+    # có TRADER_KEY_ENC_KEY: chỉ đọc DB, không giữ key ví, không gọi sàn.
+    # Credential S3 = IAM role EC2 (IMDSv2, hop limit 2), quyền PutObject chỉ
+    # đúng object status.json.
+    build:
+      context: .
+      dockerfile: Dockerfile.trader
+    container_name: crypto_publisher
+    restart: always
+    command: ["python", "-m", "trader.publish", "--out", "/tmp/status/status.json",
+              "--loop", "--interval", "15", "--s3", "${STATUS_S3_URI:?Thiếu STATUS_S3_URI (s3://bucket/status.json, bucket RIÊNG cho trang)}"]
+    environment:
+      BOT_STRATEGY_VERSION: ${STRATEGY_VERSION:?Thiếu STRATEGY_VERSION}
+      AWS_DEFAULT_REGION: ap-southeast-1
+      POSTGRES_USER: trader_rw
+      POSTGRES_PASSWORD: ${TRADER_DB_PASSWORD:?Thiếu TRADER_DB_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:?Thiếu POSTGRES_DB trong .env}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    logging: *logging
+
 volumes:
   postgres_data:
   huggingface_cache:

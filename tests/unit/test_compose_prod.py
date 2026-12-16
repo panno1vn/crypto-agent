@@ -28,7 +28,15 @@ def _targets(service: dict) -> set[str]:
 
 
 def test_service_prod_khong_mlflow_ollama():
-    assert set(SVC) == {"postgres", "migrate", "airflow", "chroma", "bot", "trader"}
+    assert set(SVC) == {
+        "postgres",
+        "migrate",
+        "airflow",
+        "chroma",
+        "bot",
+        "trader",
+        "publisher",
+    }
 
 
 def test_moi_bien_env_deu_bat_buoc():
@@ -146,7 +154,7 @@ def test_migrate_chay_alembic_roi_cap_quyen_truoc_airflow_bot():
     assert m["restart"] == "no"
     assert set(PASSWORD_ENV.values()) <= set(m["environment"])
     assert all(v.endswith(":ro") for v in m["volumes"])
-    for name in ("airflow", "bot", "trader"):
+    for name in ("airflow", "bot", "trader", "publisher"):
         dep = SVC[name]["depends_on"]["migrate"]
         assert dep["condition"] == "service_completed_successfully", name
 
@@ -187,3 +195,41 @@ def test_trader_du_env_bat_buoc_cua_trader_config():
     assert set(REQUIRED_ENV) | set(DB_ENV_VARS) <= set(env)
     assert env["ALERT_CHANNEL"] == "telegram"  # không có lựa chọn "log" ở prod
     assert {"ALERT_BOT_TOKEN", "ALERT_CHAT_ID"} <= set(env)
+
+
+# --------------------------------------------------------------------------
+# Publisher trang trader công khai (2026-12-16, file 19 D5: S3 + CloudFront)
+# --------------------------------------------------------------------------
+
+
+def test_publisher_khong_giu_secret_ngoai_mat_khau_db():
+    # Chỉ đọc DB rồi đẩy S3: không key giải mã ví, không token bot, không mở
+    # cổng, không mount. Credential S3 đến từ IAM role EC2, không nằm trong env.
+    pub = SVC["publisher"]
+    env = pub["environment"]
+    assert pub["build"]["dockerfile"] == "Dockerfile.trader"
+    assert "ports" not in pub and "volumes" not in pub
+    assert pub["restart"] == "always"
+    secret_env = {k for k, v in env.items() if str(v).startswith("${")} - {
+        "BOT_STRATEGY_VERSION",
+        "POSTGRES_DB",
+    }
+    assert secret_env == {"POSTGRES_PASSWORD"}
+    assert env["POSTGRES_USER"] == PROD_ROLES.trader
+    assert env["POSTGRES_PASSWORD"].startswith("${TRADER_DB_PASSWORD:?")
+    assert not any(k.startswith("AWS_") and k != "AWS_DEFAULT_REGION" for k in env)
+    assert env["AWS_DEFAULT_REGION"] == "ap-southeast-1"
+
+
+def test_publisher_cung_version_va_bat_buoc_s3_uri():
+    pub = SVC["publisher"]
+    assert (
+        pub["environment"]["BOT_STRATEGY_VERSION"]
+        == SVC["trader"]["environment"]["BOT_STRATEGY_VERSION"]
+    )
+    cmd = pub["command"]
+    assert cmd[:3] == ["python", "-m", "trader.publish"]
+    assert "--loop" in cmd
+    # thiếu STATUS_S3_URI → compose dừng, không chạy publisher chỉ ghi local
+    assert cmd[cmd.index("--s3") + 1].startswith("${STATUS_S3_URI:?")
+    assert float(cmd[cmd.index("--interval") + 1]) >= 5

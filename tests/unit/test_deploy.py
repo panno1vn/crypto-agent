@@ -63,7 +63,8 @@ def test_bien_bat_buoc_lay_tu_compose_prod():
     # +BOT_USAGE_HASH_KEY (2026-11-21), +TRADER_ALLOWED_TG_IDS (2026-12-04, lệnh trader),
     # +TRADER_DB_PASSWORD (2026-12-05, role trader_rw),
     # +TRADER_KEY_ENC_KEY (2026-12-05, service crypto_trader)
-    assert len(REQUIRED) == 21
+    # +STATUS_S3_URI (2026-12-16, service crypto_publisher, file 19 D5)
+    assert len(REQUIRED) == 22
 
 
 def _runner(params):
@@ -85,7 +86,7 @@ def test_ghi_env_quyen_600_nhay_don_khong_in_gia_tri(tmp_path, capsys):
     text = out.read_text()
     assert "HEARTBEAT_URL='https://hc-ping.com/abc$def'\n" in text  # $ giữ nguyên
     printed = capsys.readouterr().out
-    assert "21 biến" in printed
+    assert "22 biến" in printed
     assert not any(v in printed for v in values.values())
 
 
@@ -291,6 +292,10 @@ def test_iam_chi_doc_ssm_va_chi_ghi_s3():
     text = json.dumps(doc)
     assert '"*"' not in text and "s3:GetObject" not in text and "Delete" not in text
     assert f"parameter{ssm_env.SSM_PATH}" in text
+    # publisher (2026-12-16): ghi ĐÚNG 1 object của bucket trang, không cả bucket
+    puts = [s["Resource"] for s in doc["Statement"] if s["Action"] == "s3:PutObject"]
+    assert "arn:aws:s3:::<STATUS_BUCKET>/status.json" in puts
+    assert not any(r.endswith("/*") and "STATUS" in r for r in puts)
 
 
 @pytest.mark.parametrize(

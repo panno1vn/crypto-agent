@@ -15,6 +15,12 @@
       "Effect": "Allow",
       "Action": "s3:PutObject",
       "Resource": "arn:aws:s3:::<BUCKET>/crypto-agent/*"
+    },
+    {
+      "Sid": "ChiGhiTrangThaiTrader",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::<STATUS_BUCKET>/status.json"
     }
   ]
 }

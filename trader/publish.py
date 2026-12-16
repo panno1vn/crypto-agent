@@ -30,6 +30,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import tempfile
 import time
 from dataclasses import dataclass
@@ -62,6 +63,14 @@ EVENT_FIELDS = (
     "exit_avg_price",
 )
 LOOP_S = 60
+# Bản lên S3/CloudFront (file 19 D5, Pan chọn 16/12: đẩy S3 + CloudFront, chỉ
+# hiển thị, công khai). Trader quyết mỗi vòng 60 s; đẩy 15 s + cache 10 s →
+# trang thấy quyết định trong ~1–1,5 phút.
+CACHE_S = 10
+S3_MAX_FAILURES = 5  # lỗi liên tiếp → raise (container restart, log đỏ)
+_S3_URI = re.compile(
+    r"s3://([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])/([A-Za-z0-9._/-]+\.json)"
+)
 # Vị thế còn trên sàn theo DB; PHẢI bằng store.LIVE_STATUSES (có test khoá).
 # Không import store: phần thuần của file này không kéo SQLAlchemy.
 LIVE_STATUSES = ("opening", E.OPEN, E.OPEN_NO_TP, E.NAKED)
@@ -392,20 +401,93 @@ def validate_status(d: dict) -> None:
                     raise StatusSchemaError(f"{part}[{i}].ticket: ok phải bool/null")
 
 
-def write_local(path: Path, status: dict) -> None:
-    """Ghi nguyên tử: file tạm cùng thư mục rồi os.replace."""
+def status_bytes(status: dict) -> bytes:
+    """Kiểm schema rồi tuần tự hoá MỘT lần: file local và S3 nhận cùng bytes."""
     validate_status(status)
+    return json.dumps(status, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def write_local(path: Path, status: dict) -> bytes:
+    """Ghi nguyên tử: file tạm cùng thư mục rồi os.replace. Trả bytes đã ghi."""
+    body = status_bytes(status)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".status-", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(status, f, ensure_ascii=False, separators=(",", ":"))
+        with os.fdopen(fd, "wb") as f:
+            f.write(body)
         os.replace(tmp, path)
+        return body
     except BaseException:
         if os.path.exists(tmp):
             os.unlink(tmp)
         raise
+
+
+# ---------------------------------------------------------------- S3
+
+
+class S3PublishError(RuntimeError):
+    """Đẩy status.json lên S3 lỗi S3_MAX_FAILURES lần liên tiếp."""
+
+
+def parse_s3_uri(uri: str) -> tuple[str, str]:
+    """'s3://bucket/đường/dẫn.json' → (bucket, key). Sai dạng → ValueError."""
+    m = _S3_URI.fullmatch(uri or "")
+    if not m:
+        raise ValueError(
+            f"STATUS_S3_URI phải dạng s3://bucket/…/tên.json, nhận {uri!r}"
+        )
+    return m.group(1), m.group(2)
+
+
+class S3Uploader:
+    """put_object status.json. Một lỗi mạng/S3 → log, vòng sau thử lại (file
+    vẫn ghi local); S3_MAX_FAILURES lỗi LIÊN TIẾP → raise, không để trang cũ
+    dần mà không ai biết. Thành công → đếm lại từ 0."""
+
+    def __init__(self, client, uri: str, logger, max_failures: int = S3_MAX_FAILURES):
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        self._c = client
+        self.bucket, self.key = parse_s3_uri(uri)
+        self._log = logger
+        self._max = max_failures
+        self._errors = (BotoCoreError, ClientError)
+        self.failures = 0
+
+    def put(self, body: bytes) -> bool:
+        try:
+            self._c.put_object(
+                Bucket=self.bucket,
+                Key=self.key,
+                Body=body,
+                ContentType="application/json; charset=utf-8",
+                CacheControl=f"max-age={CACHE_S}",
+            )
+        except self._errors as e:
+            self.failures += 1
+            self._log.error(
+                f"[PUBLISH] đẩy s3://{self.bucket}/{self.key} lỗi "
+                f"({self.failures}/{self._max}): {type(e).__name__}: {e}"
+            )
+            if self.failures >= self._max:
+                raise S3PublishError(
+                    f"{self.failures} lần đẩy S3 lỗi liên tiếp, lần cuối: {e}"
+                ) from e
+            return False
+        self.failures = 0
+        return True
+
+
+def make_s3_uploader(uri: str, logger) -> S3Uploader:
+    """Client S3 lấy credential từ IAM role của EC2 (IMDSv2, hop limit 2)."""
+    import boto3
+
+    region = (os.environ.get("AWS_DEFAULT_REGION") or "").strip()
+    if not region:
+        raise RuntimeError("Thiếu env bắt buộc AWS_DEFAULT_REGION (đẩy S3)")
+    return S3Uploader(boto3.client("s3", region_name=region), uri, logger)
 
 
 # ---------------------------------------------------------------- DB
@@ -570,7 +652,13 @@ def _strategy_version() -> str:
     return v
 
 
-async def main_async(out: Path, loop: bool, history_days: int) -> None:
+async def main_async(
+    out: Path,
+    loop: bool,
+    history_days: int,
+    interval_s: float = LOOP_S,
+    s3_uri: Optional[str] = None,
+) -> None:
     from sqlalchemy.engine import make_url
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -579,6 +667,7 @@ async def main_async(out: Path, loop: bool, history_days: int) -> None:
 
     logger = get_logger(__name__)
     version = _strategy_version()
+    s3 = make_s3_uploader(s3_uri, logger) if s3_uri else None
     dsn = make_url(get_db_dsn()).set(drivername="postgresql+asyncpg")
     engine = create_async_engine(dsn.render_as_string(hide_password=False))
     sf = async_sessionmaker(engine, expire_on_commit=False)
@@ -589,16 +678,18 @@ async def main_async(out: Path, loop: bool, history_days: int) -> None:
                 st = await collect(
                     s, version, now_ts=time.time(), history_days=history_days
                 )
-            write_local(out, st)
+            body = write_local(out, st)
+            sent = s3.put(body) if s3 is not None else None
             c = st["compliance"]
             logger.info(
                 f"[PUBLISH] {out}: C1 {c['c1']['decided']}/{c['c1']['pushed']}, "
                 f"đủ C2–C9 {c['fully_passed']}/{c['checked']}, mở "
                 f"{len(st['open_positions'])}"
+                + ("" if sent is None else f", S3 {'ok' if sent else 'LỖI'}")
             )
             if not loop:
                 return
-            await asyncio.sleep(max(1.0, LOOP_S - (time.monotonic() - t0)))
+            await asyncio.sleep(max(1.0, interval_s - (time.monotonic() - t0)))
     finally:
         await engine.dispose()
 
@@ -606,10 +697,16 @@ async def main_async(out: Path, loop: bool, history_days: int) -> None:
 def main() -> None:
     p = argparse.ArgumentParser(description="Dựng status.json cho trang trader")
     p.add_argument("--out", type=Path, required=True)
-    p.add_argument("--loop", action="store_true", help=f"ghi lại mỗi {LOOP_S} s")
+    p.add_argument("--loop", action="store_true", help="ghi lại mỗi --interval giây")
+    p.add_argument("--interval", type=float, default=LOOP_S, help=f"mặc định {LOOP_S}")
     p.add_argument("--history-days", type=int, default=7)
+    p.add_argument(
+        "--s3", help="đẩy thêm lên s3://bucket/…/status.json (env STATUS_S3_URI)"
+    )
     a = p.parse_args()
-    asyncio.run(main_async(a.out, a.loop, a.history_days))
+    if a.interval < 5:
+        p.error("--interval phải ≥ 5 giây")
+    asyncio.run(main_async(a.out, a.loop, a.history_days, a.interval, a.s3))
 
 
 if __name__ == "__main__":
