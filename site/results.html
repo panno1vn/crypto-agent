@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>crypto-agent — live forward-test results (v1.0)</title>
+<meta name="description" content="Live results of the crypto-agent v1.0 forward test, computed daily from the public hash-chained signal ledger.">
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f6f8fb; --surface: #ffffff;
+    --ink: #0b2545; --ink-2: #5b6b82;
+    --grid: #e7ebf1; --axis: #c2cad6;
+    --border: rgba(11,37,69,0.08);
+    --s1: #257de0; --s2: #f47230;
+    --good: #006c10; --bad: #b42324;
+    --accent: #5b3df5;
+    --shadow: 0 30px 60px -20px rgba(28,38,80,.28), 0 16px 32px -16px rgba(0,0,0,.20);
+    --shadow-sm: 0 12px 28px -14px rgba(28,38,80,.22), 0 4px 10px -6px rgba(0,0,0,.10);
+    --g1: #7b5cff; --g2: #ff5fa2; --g3: #ffb36b; --g4: #6fe3ff;
+    --hero-ink: #0b2545;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --page: #0b0f17; --surface: #151b26;
+      --ink: #eef2f8; --ink-2: #9aa7ba;
+      --grid: #263042; --axis: #3c4759;
+      --border: rgba(255,255,255,0.08);
+      --s1: #338ced; --s2: #e76624;
+      --good: #53c556; --bad: #eb6263;
+      --accent: #9b8cff;
+      --shadow: 0 30px 60px -20px rgba(0,0,0,.70), 0 16px 32px -16px rgba(0,0,0,.55);
+      --shadow-sm: 0 12px 28px -14px rgba(0,0,0,.60), 0 4px 10px -6px rgba(0,0,0,.40);
+      --g1: #3b1fa8; --g2: #9b1c63; --g3: #a3541c; --g4: #136b85;
+      --hero-ink: #ffffff;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink);
+         font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         -webkit-font-smoothing: antialiased; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code { font-size: 13px; overflow-wrap: anywhere; }
+
+  /* ---------- hero: dải gradient chéo + tiêu đề lớn + thẻ nổi ---------- */
+  .hero { position: relative; overflow: hidden; padding: 56px 20px 96px; }
+  .hero::before {
+    content: ""; position: absolute; inset: -40% -10% 30% -10%;
+    background:
+      radial-gradient(40% 60% at 15% 40%, var(--g1), transparent 70%),
+      radial-gradient(35% 55% at 45% 30%, var(--g2), transparent 70%),
+      radial-gradient(35% 60% at 75% 45%, var(--g3), transparent 70%),
+      radial-gradient(30% 50% at 95% 20%, var(--g4), transparent 70%),
+      linear-gradient(100deg, var(--g1), var(--g2) 45%, var(--g3) 75%, var(--g4));
+    transform: skewY(-9deg); transform-origin: top left; z-index: 0;
+  }
+  .wrap { position: relative; z-index: 1; max-width: 1080px; margin: 0 auto; }
+  .hero-grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 40px; align-items: center; }
+  .pill { display: inline-flex; gap: 8px; align-items: center; padding: 4px 12px 4px 6px;
+          border-radius: 999px; background: rgba(255,255,255,.28); color: var(--hero-ink);
+          font-size: 13px; font-weight: 600; backdrop-filter: blur(6px);
+          border: 1px solid rgba(255,255,255,.35); }
+  .pill .dot { width: 20px; height: 20px; border-radius: 50%; background: var(--surface);
+               display: grid; place-items: center; font-size: 12px; color: var(--good); }
+  .pill.err .dot { color: var(--bad); }
+  h1 { font-size: clamp(40px, 6.4vw, 72px); line-height: 1.02; letter-spacing: -0.035em;
+       font-weight: 800; color: var(--hero-ink); margin: 20px 0 18px; }
+  .lead { color: var(--hero-ink); opacity: .86; font-size: 17px; max-width: 520px; margin: 0 0 24px; }
+  .cta { display: flex; gap: 12px; flex-wrap: wrap; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 10px 18px; border-radius: 999px;
+         font-weight: 600; font-size: 14px; }
+  .btn.primary { background: var(--ink); color: var(--page); }
+  .btn.ghost { background: rgba(255,255,255,.55); color: #0b2545; }
+  .btn:hover { text-decoration: none; filter: brightness(1.08); }
+
+  .stack { position: relative; min-height: 340px; }
+  .float { position: absolute; background: var(--surface); border-radius: 18px; box-shadow: var(--shadow);
+           border: 1px solid var(--border); padding: 18px 20px; }
+  .float.main { left: 0; top: 40px; width: 340px; z-index: 2; }
+  .float.back { right: 0; top: 0; width: 260px; z-index: 1; padding-left: 56px; }
+  .float.small { right: 18px; bottom: 0; width: 230px; z-index: 3; }
+  .k { color: var(--ink-2); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  .big { font-size: 40px; font-weight: 750; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; line-height: 1.1; margin: 6px 0 4px; }
+  .mid { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .muted { color: var(--ink-2); font-size: 13px; }
+  .hash { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--ink-2); overflow-wrap: anywhere; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .two .big { font-size: 32px; }
+
+  /* ---------- nội dung: thẻ nổi bóng mềm ---------- */
+  .content { max-width: 1080px; margin: -40px auto 0; padding: 0 20px 72px; position: relative; z-index: 2; }
+  section { margin-top: 28px; }
+  h2 { font-size: 22px; letter-spacing: -0.01em; margin: 40px 0 12px; }
+  .card { background: var(--surface); border-radius: 18px; box-shadow: var(--shadow-sm);
+          border: 1px solid var(--border); padding: 20px 22px; }
+  .note { color: var(--ink-2); font-size: 13px; margin: 10px 0 0; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 9px 10px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  tbody tr:last-child td { border-bottom: 0; }
+  th { color: var(--ink-2); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
+  .scroll { overflow-x: auto; }
+  .pos { color: var(--good); } .neg { color: var(--bad); }
+  .legend { display: flex; gap: 18px; color: var(--ink-2); font-size: 13px; margin-bottom: 8px; }
+  .legend span::before { content: ""; display: inline-block; width: 16px; height: 2px;
+                         vertical-align: middle; margin-right: 6px; background: var(--k); }
+  #chart { position: relative; }
+  #chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+  #tip { position: absolute; pointer-events: none; background: var(--surface); color: var(--ink);
+         border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; font-size: 13px;
+         box-shadow: var(--shadow-sm); display: none; min-width: 200px; }
+  #tip .row { display: flex; align-items: center; gap: 8px; }
+  #tip .row b { font-variant-numeric: tabular-nums; }
+  #tip .key { width: 12px; height: 2px; display: inline-block; }
+  details summary { cursor: pointer; color: var(--ink-2); margin-top: 12px; }
+  .chip { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 12px; font-weight: 600;
+          background: var(--grid); color: var(--ink); }
+  footer { color: var(--ink-2); font-size: 13px; text-align: center; padding: 24px 20px 48px; }
+
+  @media (max-width: 860px) {
+    .hero-grid, .grid2 { grid-template-columns: 1fr; }
+    .stack { min-height: 0; display: grid; gap: 14px; }
+    .float { position: static; width: auto !important; }
+  }
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="wrap hero-grid">
+    <div>
+      <span class="pill" id="pill"><span class="dot" aria-hidden="true">…</span><span id="pilltext">Loading the public ledger…</span></span>
+      <h1>Every signal, public&nbsp;— before it's scored.</h1>
+      <p class="lead">Live results of the <b>crypto-agent</b> forward test. Strategy <code id="ver">v1.0</code> is frozen
+        from 2026-12-01 to 2027-02-28, and every number here is recomputed daily from a hash-chained ledger anyone can verify.</p>
+      <div class="cta">
+        <a class="btn primary" href="https://github.com/panno1vn/crypto-agent-ledger">Verify the ledger ›</a>
+        <a class="btn ghost" href="live/">Live trader (testnet) ›</a>
+        <a class="btn ghost" href="https://github.com/panno1vn/crypto-agent">Source &amp; method ›</a>
+      </div>
+    </div>
+    <div class="stack" aria-label="Headline numbers">
+      <div class="float back">
+        <div class="k">Buy &amp; hold, same windows</div>
+        <div class="two">
+          <div><div class="mid" id="h-bh-ps">—</div><div class="muted">per signal</div></div>
+          <div><div class="mid" id="h-bh-ind">—</div><div class="muted">per position</div></div>
+        </div>
+      </div>
+      <div class="float main">
+        <div class="k">Avg. return per trade, after fees</div>
+        <div class="two">
+          <div><div class="big" id="h-ps">—</div><div class="muted" id="h-ps-d">per signal</div></div>
+          <div><div class="big" id="h-ind">—</div><div class="muted" id="h-ind-d">per non-overlapping position</div></div>
+        </div>
+        <div class="muted" style="margin-top:8px">The two counts disagree in sign — both are shown.</div>
+      </div>
+      <div class="float small">
+        <div class="k">Ledger</div>
+        <div class="mid" id="h-led">—</div>
+        <div class="hash" id="h-hash"></div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="content">
+  <section>
+    <h2>Results so far</h2>
+    <div class="card scroll">
+      <table id="summary"><thead><tr>
+        <th>Counting</th><th>Trades</th><th>Take-profit rate</th>
+        <th>Avg. return / trade</th><th>Buy &amp; hold, same windows</th>
+      </tr></thead><tbody></tbody></table>
+      <p class="note">After a 0.1 % fee per side, no slippage; entry at the close of the last closed 1-hour candle.
+        <b>Per signal</b> is what the Telegram bot's <code>/ketqua</code> shows. Signals repeat every hour while
+        conditions hold, so <b>per non-overlapping position</b> (one open position per coin at a time) is the fairer
+        count — and the 5 coins still move together, so even that overstates the number of independent bets.</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>Non-overlapping positions over time</h2>
+    <div class="card">
+      <div class="legend"><span style="--k: var(--s1)">Strategy</span><span style="--k: var(--s2)">Buy &amp; hold, same windows</span></div>
+      <div id="chart"><div id="tip" role="status"></div></div>
+      <p class="note">Running sum of per-position returns in % (not compounded), by exit time.
+        Buy &amp; hold = holding the same coin over the same entry→exit window, with the same fee.</p>
+      <details><summary>Table view: every non-overlapping position</summary>
+        <div class="scroll"><table id="trades"><thead><tr>
+          <th>Exit (UTC)</th><th>Coin</th><th>Direction</th><th>Outcome</th><th>Return</th><th>Buy &amp; hold</th>
+        </tr></thead><tbody></tbody></table></div>
+      </details>
+    </div>
+  </section>
+
+  <section class="grid2">
+    <div>
+      <h2>By coin</h2>
+      <div class="card scroll">
+        <table id="coins"><thead><tr>
+          <th>Coin</th><th>Signal trades</th><th>avg.</th><th>B&amp;H</th><th>Positions</th><th>avg.</th>
+        </tr></thead><tbody></tbody></table>
+      </div>
+    </div>
+    <div>
+      <h2>Record integrity</h2>
+      <div class="card">
+        <table id="integrity"><tbody></tbody></table>
+        <p class="note">The ledger is published once a day (00:30 UTC, for the previous UTC day), so this page lags
+          the live bot by up to ~24.5 hours. That delay is what makes the record tamper-evident: each day's hash is
+          public before that day's signals can be scored (72 hours later).</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Latest signals in the ledger</h2>
+    <div class="card scroll">
+      <table id="latest"><thead><tr>
+        <th>Coin</th><th>Hour (UTC)</th><th>Direction</th><th>Confidence</th><th>Trade?</th>
+        <th>Entry</th><th>Stop-loss</th><th>Take-profit</th>
+      </tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+
+  <section>
+    <h2>Check it yourself</h2>
+    <div class="card">
+      <p>Clone the ledger and run, from the main repository,
+        <code>python -m scripts.trang_ket_qua --ledger &lt;ledger-clone&gt; --out data.json</code>.
+        It refuses to produce numbers if any day's <code>prev_hash</code> or <code>hashes.txt</code> entry does not match.
+        Weekly reports (Vietnamese): <a href="https://github.com/panno1vn/crypto-agent/tree/main/docs/bao-cao">docs/bao-cao</a>.</p>
+    </div>
+  </section>
+</main>
+<footer>Not investment advice. Small, correlated samples prove nothing either way; negative results are published too.</footer>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const fmtPct = (x, signed = true) =>
+  x === null || x === undefined ? "—" : (signed && x > 0 ? "+" : "") + x.toFixed(2) + " %";
+const fmtRate = (x) => (x === null || x === undefined ? "—" : (x * 100).toFixed(1) + " %");
+const signCls = (x) => (x === null || x === undefined ? "" : x > 0 ? "pos" : x < 0 ? "neg" : "");
+const hhmm = (iso) => iso.replace("T", " ").slice(0, 16);
+
+function cell(tr, text, cls) {
+  const td = document.createElement("td");
+  td.textContent = text;
+  if (cls) td.className = cls;
+  tr.appendChild(td);
+  return td;
+}
+function setText(id, text, cls) {
+  const e = $(id);
+  e.textContent = text;
+  if (cls !== undefined) e.classList.add(...(cls ? [cls] : []));
+}
+
+function render(data) {
+  $("ver").textContent = data.strategy_version;
+  const L = data.ledger, S = data.signals;
+  $("pill").querySelector(".dot").textContent = "✓";
+  $("pilltext").textContent = `Hash chain verified · ${L.n_days} days · through ${L.last_day}`;
+  setText("h-led", `${L.n_days} days verified`);
+  setText("h-hash", `${L.last_day}: ${L.last_hash.slice(0, 24)}…`);
+
+  const it = $("integrity").tBodies[0];
+  for (const [k, v] of [
+    ["Hash chain", "OK (" + L.first_day + " → " + L.last_day + ")"],
+    ["Signals recorded", `${S.present} / ${S.expected} (hour, coin) slots`],
+    ["First v1.0 signal", hhmm(S.first_as_of) + " UTC"],
+    ["Corrections", String(data.corrections)],
+    ["Page data built", data.generated_at.replace("T", " ").replace("+00:00", " UTC")],
+  ]) { const tr = it.insertRow(); cell(tr, k); cell(tr, v); }
+
+  const res = data.results[data.results.length - 1];
+  if (!res) { setText("h-ps-d", "No signal has been scored yet."); return; }
+  const ps = res.per_signal, ind = res.independent;
+
+  setText("h-ps", fmtPct(ps.avg_return_pct), signCls(ps.avg_return_pct));
+  setText("h-ps-d", `per signal · ${ps.n_trades} trades`);
+  setText("h-bh-ps", fmtPct(ps.bh_avg_pct));
+  if (ind) {
+    setText("h-ind", fmtPct(ind.avg_return_pct), signCls(ind.avg_return_pct));
+    setText("h-ind-d", `per non-overlapping position · ${ind.n_trades}`);
+    setText("h-bh-ind", fmtPct(ind.bh_avg_pct));
+  }
+
+  const tb = $("summary").tBodies[0];
+  for (const [name, st] of [["Per signal", ps], ["Per non-overlapping position", ind]]) {
+    if (!st) continue;
+    const tr = tb.insertRow();
+    cell(tr, name);
+    cell(tr, String(st.n_trades));
+    cell(tr, fmtRate(st.tp_rate));
+    cell(tr, fmtPct(st.avg_return_pct), signCls(st.avg_return_pct));
+    cell(tr, fmtPct(st.bh_avg_pct), signCls(st.bh_avg_pct));
+  }
+
+  const cb = $("coins").tBodies[0];
+  for (const c of res.per_coin) {
+    const tr = cb.insertRow();
+    cell(tr, c.coin.replace("USDT", ""));
+    const p = c.per_signal, i = c.independent;
+    cell(tr, p ? String(p.n_trades) : "0");
+    cell(tr, fmtPct(p && p.avg_return_pct), signCls(p && p.avg_return_pct));
+    cell(tr, fmtPct(p && p.bh_avg_pct), signCls(p && p.bh_avg_pct));
+    cell(tr, i ? String(i.n_trades) : "0");
+    cell(tr, fmtPct(i && i.avg_return_pct), signCls(i && i.avg_return_pct));
+  }
+
+  const lb = $("latest").tBodies[0];
+  for (const s of data.latest) {
+    const tr = lb.insertRow();
+    cell(tr, s.coin.replace("USDT", ""));
+    cell(tr, hhmm(s.as_of));
+    const d = cell(tr, ""); const chip = document.createElement("span");
+    chip.className = "chip"; chip.textContent = s.direction; d.appendChild(chip);
+    cell(tr, s.confidence ?? "—");
+    cell(tr, s.should_trade ? "yes" : "no");
+    for (const k of ["entry_price", "stop_loss", "take_profit"]) cell(tr, s[k] ?? "—");
+  }
+
+  const trb = $("trades").tBodies[0];
+  for (const t of [...res.independent_trades].reverse()) {
+    const tr = trb.insertRow();
+    cell(tr, hhmm(t.exit_time));
+    cell(tr, t.coin.replace("USDT", ""));
+    cell(tr, t.direction);
+    cell(tr, t.outcome);
+    cell(tr, fmtPct(t.return_pct), signCls(t.return_pct));
+    cell(tr, fmtPct(t.bh_return_pct), signCls(t.bh_return_pct));
+  }
+
+  drawChart(res.independent_trades);
+  let raf = 0;
+  window.addEventListener("resize", () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => drawChart(res.independent_trades)); });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => drawChart(res.independent_trades));
+}
+
+function drawChart(trades) {
+  const box = $("chart"), tip = $("tip");
+  const old = box.querySelector("svg");
+  if (old) old.remove();
+  if (!trades.length) return;
+
+  let a = 0, b = 0;
+  const pts = trades.map((t) => {
+    a += t.return_pct;
+    b += t.bh_return_pct ?? 0;
+    return { t: new Date(t.exit_time + "Z"), s: a, h: b, trade: t };
+  });
+  const W = Math.max(320, box.clientWidth), H = 320;
+  const m = { l: 48, r: 128, t: 14, b: 30 };
+  const x0 = pts[0].t.getTime(), x1 = pts[pts.length - 1].t.getTime();
+  const lo = Math.min(0, ...pts.map((p) => Math.min(p.s, p.h)));
+  const hi = Math.max(0, ...pts.map((p) => Math.max(p.s, p.h)));
+  const pad = (hi - lo) * 0.08 || 1;
+  const y0 = lo - pad, y1 = hi + pad;
+  const X = (t) => m.l + ((t - x0) / (x1 - x0 || 1)) * (W - m.l - m.r);
+  const Y = (v) => m.t + (1 - (v - y0) / (y1 - y0)) * (H - m.t - m.b);
+
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "Running sum of returns of non-overlapping positions versus buy and hold");
+  const el = (tag, attrs, text) => {
+    const e = document.createElementNS(NS, tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (text !== undefined) e.textContent = text;
+    svg.appendChild(e);
+    return e;
+  };
+  const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+  const step = niceStep((y1 - y0) / 5);
+  for (let v = Math.ceil(y0 / step) * step; v <= y1; v += step) {
+    const isZero = Math.abs(v) < step / 1e6;
+    el("line", { x1: m.l, x2: W - m.r, y1: Y(v), y2: Y(v),
+                 stroke: css(isZero ? "--axis" : "--grid"), "stroke-width": 1 });
+    el("text", { x: m.l - 8, y: Y(v) + 4, "text-anchor": "end", fill: css("--ink-2"), "font-size": 12 },
+       (v > 0 ? "+" : "") + v.toFixed(step < 1 ? 1 : 0) + "%");
+  }
+  const nT = Math.min(6, pts.length);
+  for (let i = 0; i < nT; i++) {
+    const t = x0 + ((x1 - x0) * i) / Math.max(1, nT - 1);
+    el("text", { x: X(t), y: H - 8, "text-anchor": "middle", fill: css("--ink-2"), "font-size": 12 },
+       new Date(t).toISOString().slice(5, 10).replace("-", "/"));
+  }
+  const path = (k) => pts.map((p, i) => (i ? "L" : "M") + X(p.t.getTime()).toFixed(1) + "," + Y(p[k]).toFixed(1)).join("");
+  el("path", { d: path("h"), fill: "none", stroke: css("--s2"), "stroke-width": 2, "stroke-linejoin": "round" });
+  el("path", { d: path("s"), fill: "none", stroke: css("--s1"), "stroke-width": 2, "stroke-linejoin": "round" });
+  const last = pts[pts.length - 1];
+  let ys = Y(last.s), yh = Y(last.h);
+  if (Math.abs(ys - yh) < 16) { const mid = (ys + yh) / 2; const up = ys <= yh ? -8 : 8; ys = mid + up; yh = mid - up; }
+  el("text", { x: W - m.r + 8, y: ys + 4, fill: css("--ink"), "font-size": 12 }, "Strategy " + fmtPct(last.s));
+  el("text", { x: W - m.r + 8, y: yh + 4, fill: css("--ink"), "font-size": 12 }, "Buy & hold " + fmtPct(last.h));
+
+  const cross = el("line", { y1: m.t, y2: H - m.b, stroke: css("--axis"), "stroke-width": 1, visibility: "hidden" });
+  const dotS = el("circle", { r: 4, fill: css("--s1"), stroke: css("--surface"), "stroke-width": 2, visibility: "hidden" });
+  const dotH = el("circle", { r: 4, fill: css("--s2"), stroke: css("--surface"), "stroke-width": 2, visibility: "hidden" });
+  const hit = el("rect", { x: m.l, y: m.t, width: W - m.l - m.r, height: H - m.t - m.b, fill: "transparent", tabindex: 0 });
+
+  const show = (i) => {
+    const p = pts[i], px = X(p.t.getTime());
+    for (const [e, y] of [[cross, null], [dotS, Y(p.s)], [dotH, Y(p.h)]]) {
+      e.setAttribute("visibility", "visible");
+      if (y === null) { e.setAttribute("x1", px); e.setAttribute("x2", px); }
+      else { e.setAttribute("cx", px); e.setAttribute("cy", y); }
+    }
+    tip.replaceChildren();
+    const head = document.createElement("div");
+    head.className = "note"; head.style.margin = "0 0 4px";
+    head.textContent = `${hhmm(p.trade.exit_time)} UTC · ${p.trade.coin.replace("USDT", "")} ${p.trade.direction} → ${p.trade.outcome} (${fmtPct(p.trade.return_pct)})`;
+    tip.appendChild(head);
+    for (const [k, name, v] of [["--s1", "Strategy", p.s], ["--s2", "Buy & hold", p.h]]) {
+      const r = document.createElement("div"); r.className = "row";
+      const key = document.createElement("span"); key.className = "key"; key.style.background = css(k);
+      const val = document.createElement("b"); val.textContent = fmtPct(v);
+      const lab = document.createElement("span"); lab.className = "note"; lab.style.margin = "0"; lab.textContent = name;
+      r.append(key, val, lab); tip.appendChild(r);
+    }
+    tip.style.display = "block";
+    const scale = box.clientWidth / W;
+    tip.style.left = Math.max(0, Math.min(px * scale + 12, box.clientWidth - tip.offsetWidth - 4)) + "px";
+    tip.style.top = "8px";
+  };
+  const nearest = (clientX) => {
+    const r = svg.getBoundingClientRect();
+    const t = x0 + ((clientX - r.left) / r.width * W - m.l) / (W - m.l - m.r) * (x1 - x0);
+    let best = 0;
+    for (let i = 1; i < pts.length; i++) if (Math.abs(pts[i].t - t) < Math.abs(pts[best].t - t)) best = i;
+    return best;
+  };
+  let cur = pts.length - 1;
+  const hide = () => { tip.style.display = "none"; for (const e of [cross, dotS, dotH]) e.setAttribute("visibility", "hidden"); };
+  hit.addEventListener("pointermove", (e) => { cur = nearest(e.clientX); show(cur); });
+  hit.addEventListener("pointerleave", hide);
+  hit.addEventListener("focus", () => show(cur));
+  hit.addEventListener("blur", hide);
+  hit.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowLeft") cur = Math.max(0, cur - 1);
+    else if (e.key === "ArrowRight") cur = Math.min(pts.length - 1, cur + 1);
+    else return;
+    e.preventDefault(); show(cur);
+  });
+  box.insertBefore(svg, tip);
+}
+
+function niceStep(raw) {
+  const p = Math.pow(10, Math.floor(Math.log10(raw)));
+  const f = raw / p;
+  return (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * p;
+}
+
+fetch("data.json", { cache: "no-cache" })
+  .then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+  .then(render)
+  .catch((e) => {
+    $("pill").classList.add("err");
+    $("pill").querySelector(".dot").textContent = "!";
+    $("pilltext").textContent = "Could not load the results data (" + e.message + ") — numbers are not shown rather than shown stale.";
+  });
+</script>
+</body>
+</html>

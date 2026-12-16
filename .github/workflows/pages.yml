@@ -1,0 +1,87 @@
+# Trang kết quả công khai (GitHub Pages) — dữ liệu CHỈ từ sổ công khai.
+#
+# Mỗi ngày 01:15 UTC (sau lượt công bố sổ 00:30 UTC): clone repo sổ, kiểm chuỗi
+# hash, tính số bằng đúng hàm của bot + báo cáo tuần (scripts/trang_ket_qua.py),
+# deploy site/results.html làm trang chủ + data.json.
+# Sổ hỏng → script raise → job đỏ → KHÔNG deploy (trang giữ bản cũ).
+#
+# Trang trader trực tiếp (site/index.html + app.js) deploy vào live/. Nó đọc
+# status.json từ CloudFront (publisher trên EC2 đẩy S3 mỗi 15 s, file 19 D5).
+# URL lấy từ biến repo STATUS_URL (Settings → Secrets and variables → Actions →
+# Variables); thiếu hoặc sai dạng → job đỏ, không deploy trang trỏ sai chỗ.
+#
+# Bật một lần (Pan): Settings → Pages → Build and deployment → Source: GitHub Actions.
+name: Pages
+
+on:
+  schedule:
+    - cron: "15 1 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "site/results.html"
+      - "site/index.html"
+      - "site/app.js"
+      - "scripts/trang_ket_qua.py"
+      - ".github/workflows/pages.yml"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Cài phụ thuộc nhẹ (cùng bộ với image bot, không torch)
+        run: pip install -r requirements-bot.txt && pip check
+      - name: Clone sổ công khai
+        run: git clone --depth 1 https://github.com/panno1vn/crypto-agent-ledger.git "$RUNNER_TEMP/ledger"
+      - name: Kiểm sổ + tính số
+        run: |
+          mkdir -p _site
+          python -m scripts.trang_ket_qua --ledger "$RUNNER_TEMP/ledger" --out _site/data.json
+          cp site/results.html _site/index.html
+      - name: Trang trader trực tiếp (live/) trỏ status.json về CloudFront
+        env:
+          STATUS_URL: ${{ vars.STATUS_URL }}
+        run: |
+          python - <<'PY'
+          import os, pathlib, re
+          url = os.environ.get("STATUS_URL", "")
+          if not re.fullmatch(r"https://[a-z0-9.-]+/[A-Za-z0-9._/-]+\.json", url):
+              raise SystemExit(f"biến repo STATUS_URL thiếu hoặc sai dạng (cần https://<cloudfront>/status.json), độ dài {len(url)}")
+          meta = '<meta name="status-url" content="status.json">'
+          html = pathlib.Path("site/index.html").read_text(encoding="utf-8")
+          if html.count(meta) != 1:
+              raise SystemExit(f"site/index.html phải có đúng 1 dòng {meta!r}, thấy {html.count(meta)}")
+          out = pathlib.Path("_site/live")
+          out.mkdir(parents=True)
+          (out / "index.html").write_text(html.replace(meta, f'<meta name="status-url" content="{url}">'), encoding="utf-8")
+          (out / "app.js").write_text(pathlib.Path("site/app.js").read_text(encoding="utf-8"), encoding="utf-8")
+          print("live/ trỏ", url)
+          PY
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
