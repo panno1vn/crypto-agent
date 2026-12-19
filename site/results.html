@@ -75,12 +75,16 @@
   .btn.ghost { background: rgba(255,255,255,.55); color: #0b2545; }
   .btn:hover { text-decoration: none; filter: brightness(1.08); }
 
-  .stack { position: relative; min-height: 340px; }
-  .float { position: absolute; background: var(--surface); border-radius: 18px; box-shadow: var(--shadow);
+  /* Thẻ xếp bậc thang trong grid: thẻ sau chỉ đè --lap lên PHẦN ĐỆM dưới của thẻ trước
+     (đệm dưới = 18px + --lap), nên không bao giờ đè chữ ở mọi bề rộng. Bản cũ dùng
+     position:absolute + bề rộng cố định → ở cột ~484px thẻ main che số của thẻ back (19/12). */
+  .stack { display: grid; --lap: 12px; }
+  .float { position: relative; background: var(--surface); border-radius: 18px; box-shadow: var(--shadow);
            border: 1px solid var(--border); padding: 18px 20px; }
-  .float.main { left: 0; top: 40px; width: 340px; z-index: 2; }
-  .float.back { right: 0; top: 0; width: 260px; z-index: 1; padding-left: 56px; }
-  .float.small { right: 18px; bottom: 0; width: 230px; z-index: 3; }
+  .float.back { justify-self: end; width: min(260px, 100%); z-index: 1; padding-bottom: calc(18px + var(--lap)); }
+  .float.main { justify-self: start; width: min(340px, 100%); z-index: 2; margin-top: calc(-1 * var(--lap));
+                padding-bottom: calc(18px + var(--lap)); }
+  .float.small { justify-self: end; width: min(230px, 100%); z-index: 3; margin: calc(-1 * var(--lap)) 18px 0 0; }
   .k { color: var(--ink-2); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
   .big { font-size: 40px; font-weight: 750; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; line-height: 1.1; margin: 6px 0 4px; }
   .mid { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -122,8 +126,8 @@
 
   @media (max-width: 860px) {
     .hero-grid, .grid2 { grid-template-columns: 1fr; }
-    .stack { min-height: 0; display: grid; gap: 14px; }
-    .float { position: static; width: auto !important; }
+    .stack { gap: 14px; }
+    .float.back, .float.main, .float.small { justify-self: stretch; width: auto; margin: 0; padding-bottom: 18px; }
   }
 </style>
 </head>
