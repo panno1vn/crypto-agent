@@ -10,6 +10,8 @@ It ingests Vietnamese and English Telegram channels plus Binance OHLCV, scores s
 |---|---|
 | **Status** | Running on AWS (EC2 `t4g.large`, Singapore) since 2026-11-21. **Live since 2026-12-01:** the forward-test record **`v1.0`** starts with the 06:00 UTC signal of 2026-12-01 and runs to 2027-02-28. |
 | **Public ledger** | [panno1vn/crypto-agent-ledger](https://github.com/panno1vn/crypto-agent-ledger) — daily, hash-chained, anyone can re-verify |
+| **Results page** | [panno1vn.github.io/crypto-agent](https://panno1vn.github.io/crypto-agent/) — forward-test results, recomputed every day from the hash-chained ledger only |
+| **Live trader** | [panno1vn.github.io/crypto-agent/live](https://panno1vn.github.io/crypto-agent/live/) — the signals executed on Binance Futures **Testnet** (no real money), refreshed every 15 s |
 | **Bot** | [@crypto_agent_tinhieu_bot](https://t.me/crypto_agent_tinhieu_bot) — closed beta, free, max 50 users, Vietnamese |
 | **Scope** | Signals + explanations only. No fees, no custody, no trading on behalf of users. **Not financial advice.** |
 
@@ -229,6 +231,7 @@ Built and operated by Pan — yeuemnhieu3377@gmail.com · GitHub [panno1vn](http
 - **Vận hành:** fail loudly (thiếu cấu hình là dừng ngay), phân quyền tối thiểu, sao lưu mỗi đêm có thử khôi phục, giám sát 15 phút một lần kèm cảnh báo Telegram và healthchecks, deploy theo tag, có 1.137 test tự động chạy trên CI mỗi lần push.
 - **Hỏi đáp tự do (`/ask`) đã làm nhưng không phát hành:** trượt luật nghiệm thu viết trước, qua 3 lần đo quyết định. Trên bộ kiểm chứng 15 câu, bot gọi đúng công cụ ở 80 % câu trả lời (mục tiêu 90 %), trong khi bộ phát triển 50 câu đạt 96 %. Chi tiết: [docs/ASK_EVALUATION.md](docs/ASK_EVALUATION.md).
 - **Giới hạn đã biết:** tín hiệu theo giờ lặp lại và 5 coin đi cùng nhau, nên số lệnh không phải số phép thử độc lập (dữ liệu trước go-live: 40 tín hiệu chỉ là 10 vị thế không chồng nhau). Kết quả là kết quả giấy (phí 0,1 %/chiều, không tính trượt giá).
+- **Trang web:** [kết quả](https://panno1vn.github.io/crypto-agent/) (tính lại mỗi ngày, chỉ từ sổ hash) và [trader trực tiếp](https://panno1vn.github.io/crypto-agent/live/) (chạy tín hiệu trên Binance Futures Testnet, không phải tiền thật).
 - **Báo cáo tuần:** [#1 (30/11–07/12)](docs/bao-cao/2026-12-07_tuan_v1.0.md), [#2 (07/12–14/12)](docs/bao-cao/2026-12-14_tuan_v1.0.md). Cộng dồn tới 14/12, sau phí: theo sổ 724 lệnh, TB −0,14 %/lệnh (mua & giữ −0,21 %); theo vị thế không chồng 74 lệnh, TB +0,41 % (mua & giữ −0,87 %). Quá ít để kết luận.
 - **Phạm vi:** closed beta miễn phí, tối đa 50 người, chỉ có tín hiệu và giải thích. Không thu phí, không giữ tiền, không giao dịch thay người dùng. **Không phải lời khuyên đầu tư.**
 - **Liên hệ:** yeuemnhieu3377@gmail.com
