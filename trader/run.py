@@ -17,8 +17,10 @@ auto-trade hoặc còn vị thế:
 
 Lời gọi sàn là sync (python-binance) → chạy qua asyncio.to_thread để không chặn
 vòng sự kiện. Lỗi của một ví: log traceback + báo ĐỎ, sang ví kế (không nuốt:
-vẫn có dấu vết, và lượt sau thử lại). Cảnh báo đi qua AlertDeduper: lỗi kéo dài
-chỉ báo 1 lần + 1 tin "hết lặp"; log vẫn ghi mọi lần.
+vẫn có dấu vết, và lượt sau thử lại). Riêng lỗi đọc ảnh chụp sàn đầu vòng
+(SnapshotUnknown, vô hại): chỉ báo ĐỎ khi lặp TRANSIENT_RED_AFTER vòng liên tiếp.
+Cảnh báo đi qua AlertDeduper: lỗi kéo dài chỉ báo 1 lần + 1 tin "hết lặp";
+log vẫn ghi mọi lần.
 
 Chạy: python -m trader.run   (env: trader/config.py)
 """
@@ -43,7 +45,7 @@ from trader.engine import (
     client_ids,
     open_position,
 )
-from trader.reconcile import RED, YELLOW, reconcile_wallet
+from trader.reconcile import RED, YELLOW, SnapshotUnknown, reconcile_wallet
 from trader.rules import ENTER, TRADER_VERSION, DecisionInput, SignalIn, decide
 
 logger = get_logger(__name__)
@@ -55,6 +57,53 @@ GREEN = "green"  # chỉ AlertDeduper dùng: tin "hết lặp"
 OPEN_RETRY_WINDOW_S = 600
 
 AlertFn = Callable[[str, str], None]  # (mức, nội dung)
+
+
+# Lỗi đọc ảnh chụp sàn (SnapshotUnknown) chỉ báo ĐỎ từ vòng liên tiếp thứ 3
+# (= 3 phút ở TICK_S 60). Đo 17–26/12: 12 lần, mỗi lần đúng 1 vòng, vòng sau ok
+# (nhật ký bug 2026-12-26). 3 < 5 phút của check_trader (dag_monitor): sàn chết
+# thật thì cảnh báo trader vẫn tới trước monitor.
+TRANSIENT_RED_AFTER = 3
+
+
+class TransientReadGate:
+    """Đếm theo ví số vòng LIÊN TIẾP lỗi SnapshotUnknown.
+
+    Chỉ SnapshotUnknown được hoãn (vòng chưa ghi gì, xem docstring lớp đó); mọi
+    lỗi khác vẫn báo ĐỎ ngay như trước. Ví chạy xong vòng → về 0. Lỗi khác cũng
+    về 0 (đã báo ĐỎ, chuỗi "đọc lỗi tạm thời" coi như đứt). Trạng thái trong RAM:
+    khởi động lại → đếm từ 0, chậm báo tối đa thêm 2 vòng (chấp nhận).
+    Tin đỏ có nội dung CỐ ĐỊNH để AlertDeduper gộp các vòng sau thành 1 tin
+    + tin ✅ "hết lặp" khi sàn đọc được lại."""
+
+    def __init__(self, red_after: int = TRANSIENT_RED_AFTER):
+        if red_after < 1:
+            raise ValueError("red_after phải ≥ 1")
+        self.red_after = red_after
+        self._streak: dict[int, int] = {}
+
+    def ok(self, wallet_id: int) -> None:
+        self._streak.pop(wallet_id, None)
+
+    def failed(
+        self, wallet_id: int, wallet_name: str, e: BaseException
+    ) -> Optional[str]:
+        """Trả nội dung tin ĐỎ cần gửi, hoặc None = chỉ log."""
+        if not isinstance(e, SnapshotUnknown):
+            self._streak.pop(wallet_id, None)
+            return f"ví {wallet_name}: vòng lỗi {type(e).__name__} (xem log trader)"
+        n = self._streak.get(wallet_id, 0) + 1
+        self._streak[wallet_id] = n
+        if n < self.red_after:
+            logger.warning(
+                f"[TRADER] ví {wallet_name}: đọc sàn lỗi tạm thời ({e.what}), "
+                f"vòng {n}/{self.red_after}, chưa báo"
+            )
+            return None
+        return (
+            f"ví {wallet_name}: không đọc được sàn ≥ {self.red_after} vòng liên tiếp "
+            f"({type(e).__name__}, xem log trader)"
+        )
 
 
 @dataclass
@@ -232,12 +281,15 @@ async def run_once(
     strategy_version: str,
     make_exchange: Callable,
     alert: AlertFn,
+    gate: TransientReadGate,
     clock: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
     open_kw: Optional[dict] = None,
     started_at: Optional[datetime] = None,
 ) -> CycleReport:
-    """started_at (lúc tiến trình khởi động) có → ghi nhịp bot_heartbeat cuối vòng."""
+    """started_at (lúc tiến trình khởi động) có → ghi nhịp bot_heartbeat cuối vòng.
+    gate BẮT BUỘC và phải sống qua các vòng (tạo mới mỗi vòng = không bao giờ
+    đủ số vòng liên tiếp → lỗi đọc sàn kéo dài không bao giờ báo đỏ)."""
     report = CycleReport()
     open_kw = {"sleep": sleep, **(open_kw or {})}
     async with sf() as s:
@@ -252,7 +304,11 @@ async def run_once(
         except Exception as e:
             logger.error(f"[TRADER] ví {w.name}: vòng lỗi", exc_info=True)
             report.errors.append(f"{w.name}: {type(e).__name__}")
-            alert(RED, f"ví {w.name}: vòng lỗi {type(e).__name__} (xem log trader)")
+            msg = gate.failed(w.id, w.name, e)
+            if msg is not None:
+                alert(RED, msg)
+        else:
+            gate.ok(w.id)
     if started_at is not None:
         async with sf() as s:
             await store.record_heartbeat(
@@ -378,6 +434,7 @@ async def main_async() -> None:
     sf = async_sessionmaker(engine, expire_on_commit=False)
     factory = BinanceFactory(make_fernet(settings.enc_key))
     alert = AlertDeduper(make_alert())
+    gate = TransientReadGate()
     async with sf() as s:
         wallets = await store.wallets_to_run(s)
     for w in wallets:
@@ -392,6 +449,7 @@ async def main_async() -> None:
                 strategy_version=settings.strategy_version,
                 make_exchange=factory,
                 alert=alert,
+                gate=gate,
                 started_at=started_at,
             )
             logger.info(f"[TRADER] vòng: {rep}")

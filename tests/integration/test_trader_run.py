@@ -86,6 +86,7 @@ def _fx():
 
 
 async def cycle(sf, fxs, clock, alerts, **kw):
+    kw.setdefault("gate", RUN.TransientReadGate())
     return await RUN.run_once(
         sf,
         strategy_version="v1.0",
@@ -258,7 +259,7 @@ async def test_mot_vi_loi_khong_chan_vi_khac(db_session, sf):
     rep = await RUN.run_once(
         sf, strategy_version="v1.0", make_exchange=make,
         alert=lambda lvl, m: alerts.append((lvl, m)), clock=Clock(T),
-        sleep=lambda s: None,
+        sleep=lambda s: None, gate=RUN.TransientReadGate(),
     )  # fmt: skip
     assert rep.errors == ["cong-khai: RuntimeError"] and rep.entered == 1
     assert (await S.live_trades(db_session, w2))[0].status == "open"
@@ -339,8 +340,45 @@ async def test_vong_co_vi_loi_thi_nhip_ghi_loi(db_session, sf):
 
     await RUN.run_once(
         sf, strategy_version="v1.0", make_exchange=make, alert=lambda *a: None,
-        clock=Clock(T), sleep=lambda s: None, started_at=datetime(2025, 12, 3, 9),
+        gate=RUN.TransientReadGate(), clock=Clock(T), sleep=lambda s: None,
+        started_at=datetime(2025, 12, 3, 9),
     )  # fmt: skip
     hb = (await db_session.execute(select(M.BotHeartbeat))).scalar_one()
     assert hb.last_ok_at is None and hb.last_error == "cong-khai: RuntimeError"
     assert wid
+
+
+@pytest.mark.asyncio
+async def test_doc_san_loi_le_te_khong_bao_lap_3_vong_moi_do(db_session, sf):
+    """Bug 2026-12-26: ConnectionError ở positions() 1 vòng → trước đây 1 tin đỏ.
+    Nay: 2 vòng lỗi chỉ log, vòng ok đặt lại, 3 vòng liên tiếp → đỏ."""
+    wid = await _wallet(db_session)
+    fx, alerts, gate = _fx(), [], RUN.TransientReadGate()
+    fx.fail_unknown("positions", times=2)
+    for _ in range(2):
+        rep = await cycle(sf, {wid: fx}, Clock(T), alerts, gate=gate)
+        assert rep.errors == ["cong-khai: SnapshotUnknown"]
+    rep = await cycle(sf, {wid: fx}, Clock(T), alerts, gate=gate)
+    assert rep.errors == [] and alerts == []
+    fx.fail_unknown("positions", times=3)
+    for _ in range(3):
+        await cycle(sf, {wid: fx}, Clock(T), alerts, gate=gate)
+    assert len(alerts) == 1 and alerts[0][0] == "red"
+    assert "không đọc được sàn" in alerts[0][1]
+
+
+@pytest.mark.asyncio
+async def test_vong_ok_xoa_last_error(db_session, sf):
+    """Trước 2026-12-26 last_error dính mãi sau vòng ok (server: ExchangeUnknown
+    từ 26/12 11:00 vẫn nằm đó lúc 14:38)."""
+    wid = await _wallet(db_session)
+    fx, gate = _fx(), RUN.TransientReadGate()
+    started = datetime(2025, 12, 3, 9)
+    fx.fail_unknown("positions")
+    await cycle(sf, {wid: fx}, Clock(T), [], gate=gate, started_at=started)
+    hb = (await db_session.execute(select(M.BotHeartbeat))).scalar_one()
+    assert hb.last_error == "cong-khai: SnapshotUnknown"
+    await cycle(sf, {wid: fx}, Clock(T + 60), [], gate=gate, started_at=started)
+    async with sf() as s:
+        hb = await s.get(M.BotHeartbeat, M.BOT_HEARTBEAT_TRADER)
+    assert hb.last_error is None and hb.last_ok_at == hb.beat_at

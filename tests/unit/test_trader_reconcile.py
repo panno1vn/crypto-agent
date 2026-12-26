@@ -94,6 +94,34 @@ def test_sl_khop_thi_closed_sl_va_huy_tp_mo_coi(fx):
     assert fx.open_algos() == []  # C9
 
 
+@pytest.mark.parametrize(
+    "method, expected_calls",
+    [("positions", ["positions"]), ("open_algos", ["positions", "open_algos"])],
+)
+def test_doc_anh_chup_dau_vong_loi_la_snapshot_unknown_chua_lam_gi(
+    fx, method, expected_calls
+):
+    """Lỗi thật 17–26/12: ConnectionError ở positions(). Phải là SnapshotUnknown
+    (con của ExchangeUnknown) và KHÔNG có lời gọi sàn nào sau đó."""
+    n = len(fx.calls)
+    fx.fail_unknown(method)
+    with pytest.raises(C.SnapshotUnknown) as ei:
+        run(fx, [trade()])
+    assert isinstance(ei.value, X.ExchangeUnknown)
+    assert isinstance(ei.value.__cause__, X.ExchangeUnknown)
+    assert fx.calls[n:] == expected_calls
+
+
+def test_exchange_unknown_sau_anh_chup_khong_phai_snapshot_unknown(fx):
+    """ExchangeUnknown GIỮA đối soát (ở đây get_order khi vị thế đã đóng) có thể
+    xảy ra sau lệnh ghi → không được thành lỗi 'tạm thời' bị hoãn báo."""
+    fx.set_mark("SOLUSDT", D("102.5"))  # SL khớp → nhánh _closed_on_exchange
+    fx.fail_unknown("get_order")
+    with pytest.raises(X.ExchangeUnknown) as ei:
+        run(fx, [trade()])
+    assert not isinstance(ei.value, C.SnapshotUnknown)
+
+
 def test_tp_khop_thi_closed_tp(fx):
     fx.set_mark("SOLUSDT", D("95"))
     (u,) = run(fx, [trade()]).updates

@@ -651,8 +651,11 @@ async def last_snapshot_ts(session, wallet_id: int) -> Optional[float]:
 async def record_heartbeat(
     session, *, started_at: datetime, now: datetime, error: Optional[str]
 ) -> None:
-    """Nhịp vòng trader (bot_heartbeat, dòng BOT_HEARTBEAT_TRADER), cùng ngữ
-    nghĩa với bot: error=None là vòng chạy hết không lỗi. CHỈ tên lớp lỗi."""
+    """Nhịp vòng trader (bot_heartbeat, dòng BOT_HEARTBEAT_TRADER): error=None là
+    vòng chạy hết không lỗi. CHỈ tên lớp lỗi. last_error = lỗi của vòng GẦN NHẤT:
+    vòng ok xoá nó (trước 2026-12-26 không xoá → `ExchangeUnknown` từ nhiều ngày
+    trước vẫn nằm đó, status.json công khai mang theo). Khác bot/db.py (bot vẫn
+    giữ lỗi cũ; chưa đổi vì phải deploy bot riêng). Lỗi cũ: xem log trader."""
     row = await session.get(BotHeartbeat, BOT_HEARTBEAT_TRADER)
     if row is None:
         row = BotHeartbeat(name=BOT_HEARTBEAT_TRADER, failed_sends=0)
@@ -661,6 +664,7 @@ async def record_heartbeat(
     row.beat_at = now
     if error is None:
         row.last_ok_at = now
+        row.last_error = None
     else:
         row.last_error = error[:100]
     await session.commit()

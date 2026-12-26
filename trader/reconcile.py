@@ -60,6 +60,18 @@ RED = "red"
 YELLOW = "yellow"
 
 
+class SnapshotUnknown(ExchangeUnknown):
+    """Đọc ảnh chụp sàn ĐẦU vòng (vị thế + lệnh điều kiện) không rõ kết cục.
+
+    Tách khỏi ExchangeUnknown thường vì đây là lỗi DUY NHẤT chắc chắn vô hại:
+    hai lời gọi đều là GET và đứng trước mọi lệnh ghi của vòng (`_run_wallet`
+    gọi đối soát đầu tiên), nên vòng chưa đổi gì trên sàn, chưa ghi gì vào DB.
+    ExchangeUnknown ở chỗ khác trong đối soát có thể xảy ra SAU một lệnh ghi
+    (vd đóng khẩn cấp rồi get_order lỗi) → không được coi là tạm thời.
+    Vòng chạy dùng lớp này để chỉ báo ĐỎ khi lặp nhiều vòng liên tiếp
+    (trader/run.py TransientReadGate). Nhật ký bug 2026-12-26."""
+
+
 @dataclass
 class TradeUpdate:
     signal_id: int
@@ -104,8 +116,11 @@ def reconcile_wallet(
     retry_delay_s: float = 1.0,
 ) -> ReconcileReport:
     rep = ReconcileReport()
-    positions = ex.positions()
-    algos = ex.open_algos()
+    try:
+        positions = ex.positions()
+        algos = ex.open_algos()
+    except ExchangeUnknown as e:
+        raise SnapshotUnknown(f"ảnh chụp sàn: {e.what}") from e
     now_ts = clock()
     now = ts_to_naive_utc(now_ts)
     owned_cids: set[str] = set()
